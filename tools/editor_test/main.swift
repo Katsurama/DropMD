@@ -2772,6 +2772,21 @@ do {
         let s = RichBridge.attributed(markdown: "![a](retina.png)\n", baseURL: dir)
         let cell = (s.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.attachmentCell
         check("A4 144DPI PNG pixel width", "\(Int(cell?.cellSize().width ?? 0))", "600")
+        // 只写高度：和 GitHub 一样当作最大高度，28 高的图写 height="80" 仍按 28 显示；比它高的才缩
+        let badge = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 120, pixelsHigh: 28, bitsPerSample: 8, samplesPerPixel: 4,
+                                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        try! badge.representation(using: .png, properties: [:])!.write(to: dir.appendingPathComponent("badge.png"))
+        func imgSize(_ md: String) -> String {
+            let s = RichBridge.attributed(markdown: md, baseURL: dir)
+            let size = (s.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.attachmentCell?.cellSize() ?? .zero
+            return "\(Int(size.width))x\(Int(size.height) - 8)"
+        }
+        check("只写高度且原图更矮按原图", imgSize("<img src=\"badge.png\" height=\"80\">\n"), "120x28")
+        check("只写高度且原图更高缩到该高度", imgSize("<img src=\"badge.png\" height=\"14\">\n"), "60x14")
+        let thin = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 6, bitsPerSample: 8, samplesPerPixel: 4,
+                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        try! thin.representation(using: .png, properties: [:])!.write(to: dir.appendingPathComponent("thin.png"))
+        check("只写高度的极宽图保持原图比例", imgSize("<img src=\"thin.png\" height=\"80\">\n"), "1200x6")
     }
     do {
         @MainActor func rt(_ name: String, _ src: String) {

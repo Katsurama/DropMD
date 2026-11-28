@@ -504,7 +504,7 @@ enum RichBridge {
         return s
     }
 
-    /// 图片显示大小，和 GitHub 一样：没写宽高按原图大小；写了像素照写的；写了百分比按正文宽的百分比。
+    /// 图片显示大小，和 GitHub 一样：没写宽高按原图大小；宽度写了像素照写的、写了百分比按正文宽的百分比；只写高度当作最大高度。
     /// 最宽不超过正文宽（排版时在 ImageAttachmentCell 里按当前栏宽再缩）。cap 只给占位框用
     private static func fittedImageSize(natural: NSSize, htmlWidth: String?, htmlHeight: String?, cap placeholderCap: CGFloat? = nil) -> (NSSize, CGFloat?) {
         let ratio = natural.height / max(natural.width, 1)
@@ -523,6 +523,12 @@ enum RichBridge {
             }
         }
         if let h = htmlHeight.flatMap(parsePixelValue) {
+            // 只写高度：GitHub 当作最大高度，原图更矮就按原图，更高就等比缩到这个高度
+            if placeholderCap == nil {
+                let scale = min(1, h / max(natural.height, 1))
+                return (NSSize(width: max(1, (natural.width * scale).rounded()), height: max(1, (natural.height * scale).rounded())), nil)
+            }
+            // 占位框没有原图，按写的高度画
             let clampedH = max(16, min(h, cap * 2))
             let w = min(cap, max(16, (clampedH / max(ratio, 0.01)).rounded()))
             return (NSSize(width: w, height: max(1, (w * ratio).rounded())), nil)
