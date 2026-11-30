@@ -64,12 +64,13 @@ enum PageMargin: String, CaseIterable, Identifiable {
 
     /// 编辑区这么宽时，左右各留多少：正文栏按编辑区宽度的比例算，再限定上下限；“宽”留白最多，“最窄”铺满。
     /// screenWidth：屏幕显示宽度（点）。只影响“自动”：屏幕越小正文占比越高（1920 及以上 70%，最多 74.5%），
-    /// 窗口宽度已经随屏幕变小，这里只微调占比，不再另外削减留白，正文不会超过上限
+    /// 正文最宽约 45 个字
     func margin(for width: CGFloat, screenWidth: CGFloat? = nil) -> CGFloat {
         let ratio: CGFloat, lower: CGFloat, upper: CGFloat
         switch self {
         case .wide: (ratio, lower, upper) = (0.62, 640, 960)
-        case .auto: (ratio, lower, upper) = (0.70 + 0.15 * (1 - Self.screenFactor(screenWidth)), 672, 1100)
+        // 自动：正文最宽约 45 个汉字（正文 16 号字；字号放大时这里的尺寸一起放大），一行不会长到读着累
+        case .auto: (ratio, lower, upper) = (0.70 + 0.15 * (1 - Self.screenFactor(screenWidth)), 672, 45 * RichStyle.bodySize)
         case .standard: (ratio, lower, upper) = (0.70, 672, 1100)
         case .narrow: (ratio, lower, upper) = (0.80, 720, 1280)
         case .none: return 32
