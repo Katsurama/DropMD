@@ -2387,6 +2387,14 @@ MainActor.assumeIsolated {
         check("摘要解析：剥离重复列表前缀",
               SiriAIManager.parseSummaryBullets(from: "- - 要点一\n* • 要点二").joined(separator: "|"),
               "要点一|要点二")
+        check("摘要解析：整个列表被引号包着",
+              SiriAIManager.parseSummaryBullets(from: "\"- きのとやの焼き菓子\n- 天気は曇り\"").joined(separator: "|"),
+              "きのとやの焼き菓子|天気は曇り")
+        check("摘要解析：行首引号加列表标记",
+              SiriAIManager.parseSummaryBullets(from: "“- 甲\n- 乙").joined(separator: "|"), "甲|乙")
+        check("摘要解析：正文自己的引号不动",
+              SiriAIManager.parseSummaryBullets(from: "- \"DropMD\" 是编辑器\n- 「設定」で選ぶ").joined(separator: "|"),
+              "\"DropMD\" 是编辑器|「設定」で選ぶ")
 
         // 保格式整篇翻译：只翻自然语言，代码、公式、YAML、链接地址、图片路径完全保留
         let transSrc = """

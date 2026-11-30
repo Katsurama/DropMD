@@ -176,6 +176,8 @@ enum SiriAIManager {
 
     @available(macOS 26.0, *)
     static func isGuardrail(_ error: Error) -> Bool {
+        // macOS 27 起抛 LanguageModelError；macOS 26 还是 GenerationError
+        if #available(macOS 27.0, *), case .guardrailViolation? = error as? LanguageModelError { return true }
         if case .guardrailViolation? = error as? LanguageModelSession.GenerationError { return true }
         return false
     }
@@ -402,10 +404,20 @@ enum SiriAIManager {
     }
 
     static func parseSummaryBullets(from raw: String) -> [String] {
-        let stripped = stripOuterMarkdownFence(raw)
+        var stripped = stripOuterMarkdownFence(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        // 模型有时把整个列表放在一对引号里返回："- 甲\n- 乙"
+        for (open, close) in [("\"", "\""), ("“", "”")]
+        where stripped.count >= 2 && stripped.hasPrefix(open) && stripped.hasSuffix(close) {
+            stripped = String(stripped.dropFirst().dropLast())
+            break
+        }
         return stripped.components(separatedBy: .newlines)
             .map { line -> String in
                 var s = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                // 行首引号后面紧跟列表标记（"- 正文）：引号是模型加的，去掉；正文自己的引号不动
+                if let r = s.range(of: #"^["“]\s*(?=(?:[-*•]|\d+[.)])\s)"#, options: .regularExpression) {
+                    s.removeSubrange(r)
+                }
                 // 循环剥离重复的列表标记（如 "- - 正文" 或 "* • 正文"）
                 while true {
                     if s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") {
