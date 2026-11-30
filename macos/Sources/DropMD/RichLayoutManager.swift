@@ -313,32 +313,28 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         let chars = characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         guard chars.length > 0 else { return false }
         guard hiddenRanges.contains(where: { NSIntersectionRange($0, chars) == chars }) else {
-            // 冬青黑体（日语）比 MiSans 矮一截，同样的行距看着挤：按这一行里冬青黑体最大的字号补高 1/4，上下各一半，和中文一样高。
-            // 看整行而不是第一个字：以行内代码、图片开头的行也要补，否则同一段里各行高低不一
+            // 行高统一：不管什么语言、什么字体，一行文字都按这一行里最大字号的 1.375 倍高（正文 16 号 = 22，加行距 6 共 28，
+            // 和 MiSans 一样）。冬青黑体、韩文字体自身矮一截，不补的话换个语言行距就不一样。不够才补，上下各一半；
+            // 代码块不补；行里有图片、公式等本来就更高的内容不缩
+            guard let storage = textStorage,
+                  storage.attribute(DMKey.code, at: chars.location, effectiveRange: nil) == nil else { return false }
             var size: CGFloat = 0
-            textStorage?.enumerateAttribute(.font, in: chars) { value, _, _ in
-                if let font = value as? NSFont, isHiragino(font) { size = max(size, font.pointSize) }
+            storage.enumerateAttribute(.font, in: chars) { value, _, _ in
+                if let font = value as? NSFont { size = max(size, font.pointSize) }
             }
-            guard size > 0 else { return false }
-            let extra = (size / 4).rounded()
+            let spacing = (storage.attribute(.paragraphStyle, at: chars.location, effectiveRange: nil) as? NSParagraphStyle)?.lineSpacing ?? 0
+            let natural = lineFragmentUsedRect.pointee.height - spacing
+            let extra = (size * 1.375).rounded() - natural
+            guard size > 0, extra >= 1 else { return false }
             lineFragmentRect.pointee.size.height += extra
             lineFragmentUsedRect.pointee.size.height += extra
-            baselineOffset.pointee += extra / 2
+            baselineOffset.pointee += (extra / 2).rounded()
             return true
         }
         lineFragmentRect.pointee.size.height = 0
         lineFragmentUsedRect.pointee.size.height = 0
         baselineOffset.pointee = 0
         return true
-    }
-
-    /// 是不是冬青黑体：每行排版都要问，字体名记下来，不每次都向系统要
-    private var hiraginoFonts: [NSFont: Bool] = [:]
-    private func isHiragino(_ font: NSFont) -> Bool {
-        if let known = hiraginoFonts[font] { return known }
-        let yes = font.familyName == "Hiragino Sans"
-        hiraginoFonts[font] = yes
-        return yes
     }
 
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {

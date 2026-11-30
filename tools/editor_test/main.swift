@@ -3066,6 +3066,8 @@ do {
             v.layoutManager!.ensureLayout(for: v.textContainer!)
             return (extra ? v.layoutManager!.extraLineFragmentRect.height : v.layoutManager!.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).height).rounded()
         }
+        check("E4 韩语和中文行高一样（行高不分字体统一）", "\(lineHeight("한국어 테스트입니다\n\n다음\n", .ko))", "\(lineHeight("说明\n\n次\n", .zhCN))")
+        check("E4 英文和中文行高一样", "\(lineHeight("English text here\n\nnext\n", .zhCN))", "\(lineHeight("说明\n\n次\n", .zhCN))")
         check("E4 以行内代码开头的日语行也补高", "\(lineHeight("`code` の説明です\n\n次\n", .ja))", "\(lineHeight("説明です\n\n次\n", .ja))")
         check("E9 日语文末空行和中文一样高", "\(lineHeight("説明です\n", .ja, extra: true))", "\(lineHeight("说明\n", .zhCN, extra: true))")
         // 从别的 App 贴进带下划线的文字，再加链接：保存成 <u>

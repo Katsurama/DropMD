@@ -284,7 +284,7 @@ enum RichStyle {
     /// 行内代码：略小于正文，行高与正文自然对齐
     static let inlineCodeSize: CGFloat = 14.5
     /// 行内代码用正文颜色，只靠底色区分（与快速查看一致）
-    static let inlineCodeColor = NSColor.labelColor
+    static let inlineCodeColor = NSColor.textColor   // 和正文一样全黑
     static let headingSizes: [CGFloat] = [30, 23, 19, 17, 15.5, 14.5]
     static let indent: CGFloat = 24
     static let taskTodo = "☐"
@@ -381,7 +381,8 @@ enum RichStyle {
     }
 
     /// 正文颜色：使用系统语义色，兼顾浅色 / 深色及高对比度辅助功能
-    static var bodyColor: NSColor { .labelColor }
+    /// 正文全黑（深色模式全白）：labelColor 在浅色下只有 85% 黑，看着发灰
+    static var bodyColor: NSColor { .textColor }
 
     static func textColor(for kind: RichKind) -> NSColor {
         if case .heading(let l) = kind, l >= 5 { return .secondaryLabelColor }
