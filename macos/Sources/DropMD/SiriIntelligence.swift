@@ -163,6 +163,24 @@ enum SiriAIManager {
         var errorDescription: String? { String(localized: "内容太长，请选中其中一部分再试。") }
     }
 
+    /// 苹果智能的安全拦截拒绝了这段内容（系统给的是英文原句，换成界面语言的说明）
+    struct GuardrailError: LocalizedError {
+        var errorDescription: String? { String(localized: "Apple 智能拒绝处理这段内容（涉及敏感话题），可以选中其中一部分再试。") }
+    }
+
+    #if canImport(FoundationModels)
+    /// 本机模型：摘要、问答、整理处理的都是用户自己文档里的文字，用苹果为“改写、总结现有内容”准备的宽松一档拦截；
+    /// 默认一档遇到新闻里的敏感话题（欺凌、疾病等）会整段拒绝
+    @available(macOS 26.0, *)
+    static var localModel: SystemLanguageModel { SystemLanguageModel(guardrails: .permissiveContentTransformations) }
+
+    @available(macOS 26.0, *)
+    static func isGuardrail(_ error: Error) -> Bool {
+        if case .guardrailViolation? = error as? LanguageModelSession.GenerationError { return true }
+        return false
+    }
+    #endif
+
     #if canImport(FoundationModels)
     /// 统一会话调度：按偏好与字数优先尝试私有云，失败时自动回退到本机模型
     @available(macOS 26.0, *)
@@ -185,8 +203,12 @@ enum SiriAIManager {
                 }
             }
         }
-        let localSession = LanguageModelSession(instructions: instructions(false))
-        return try await operation(localSession, false)
+        let localSession = LanguageModelSession(model: localModel, instructions: instructions(false))
+        do {
+            return try await operation(localSession, false)
+        } catch where isGuardrail(error) {
+            throw GuardrailError()
+        }
     }
     #endif
 
@@ -326,11 +348,16 @@ enum SiriAIManager {
 
         let chunks = Array(splitIntoChunks(normalized, maxChars: 2400).prefix(12))
         guard !chunks.isEmpty else { return [] }
+        var skipped = 0   // 被安全拦截跳过的段数
 
         let rawBullets: String
         if chunks.count == 1 {
-            let session = LanguageModelSession(instructions: directInstructions)
-            rawBullets = try await session.respond(to: chunks[0]).content
+            let session = LanguageModelSession(model: localModel, instructions: directInstructions)
+            do {
+                rawBullets = try await session.respond(to: chunks[0]).content
+            } catch where isGuardrail(error) {
+                throw GuardrailError()
+            }
         } else {
             // 长文分段提炼要点，再合并由新会话汇总（纯本机离线运行，避免超出上下文上限）
             var partials: [String] = []
@@ -341,21 +368,34 @@ enum SiriAIManager {
             """
             for (i, chunk) in chunks.enumerated() {
                 try Task.checkCancellation()
-                let s = LanguageModelSession(instructions: chunkInstructions)
-                let part = try await s.respond(to: "Part \(i + 1):\n\n\(chunk)").content
+                let s = LanguageModelSession(model: localModel, instructions: chunkInstructions)
+                let part: String
+                do {
+                    part = try await s.respond(to: "Part \(i + 1):\n\n\(chunk)").content
+                } catch where isGuardrail(error) {
+                    skipped += 1   // 这一段被拦：跳过，用其余部分出摘要
+                    continue
+                }
                 let clean = stripOuterMarkdownFence(part)
                 if !clean.isEmpty { partials.append(clean) }
             }
             try Task.checkCancellation()
+            guard !partials.isEmpty else { throw GuardrailError() }
             let combineInstructions = """
             Synthesize the following excerpt summaries from the entire document into 3 to 5 concise, non-redundant overall bullet points in the exact same language.
             Each line must start with "- ".
             Output only the final bullet list without any heading, intro, or code fence.
             """
-            let finalSession = LanguageModelSession(instructions: combineInstructions)
-            rawBullets = try await finalSession.respond(to: partials.joined(separator: "\n\n")).content
+            let finalSession = LanguageModelSession(model: localModel, instructions: combineInstructions)
+            do {
+                rawBullets = try await finalSession.respond(to: partials.joined(separator: "\n\n")).content
+            } catch where isGuardrail(error) {
+                throw GuardrailError()
+            }
         }
-        return parseSummaryBullets(from: rawBullets)
+        let bullets = parseSummaryBullets(from: rawBullets)
+        guard skipped > 0, !bullets.isEmpty else { return bullets }
+        return bullets + [String(localized: "（有一部分内容涉及敏感话题，Apple 智能没有处理）")]
         #else
         return []
         #endif

@@ -87,7 +87,7 @@ enum DocumentTitleSuggester {
         Output only the plain title without quotes, file extension, or trailing punctuation.
         """
         do {
-            let session = LanguageModelSession(instructions: instructions)
+            let session = LanguageModelSession(model: SiriAIManager.localModel, instructions: instructions)
             let response = try await session.respond(to: excerpt)
             return sanitizeFileName(response.content)
         } catch {
