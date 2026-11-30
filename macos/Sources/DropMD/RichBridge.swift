@@ -116,6 +116,7 @@ enum RichBridge {
                 }
                 if let start = line.start { p.addAttribute(DMKey.start, value: start, range: NSRange(location: 0, length: p.length)) }
                 if let quoteID { p.addAttribute(DMKey.quoteBlock, value: quoteID, range: NSRange(location: 0, length: p.length)) }
+                if kind == .body, line.runs.isEmpty { p.addAttribute(DMKey.keepEmpty, value: true, range: NSRange(location: 0, length: p.length)) }
                 out.append(p)
 
             case .code(let lang, let lines, let listGap):
@@ -239,7 +240,7 @@ enum RichBridge {
         return p
     }
 
-    static func runsString(_ runs: [MDRun], kind: RichKind, baseURL: URL?) -> NSMutableAttributedString {
+    static func runsString(_ runs: [MDRun], kind: RichKind, baseURL: URL?, inCell: Bool = false) -> NSMutableAttributedString {
         let s = NSMutableAttributedString()
         var i = 0
         while i < runs.count {
@@ -276,7 +277,8 @@ enum RichBridge {
                         && sub.link == nil && !sub.text.contains("\n")
                 }
                 if !inner.isEmpty, canRenderInner {
-                    let rawJoined = runs[i...close].map(\.text).joined()
+                    // 按保存时的写法拼回原文（文字要重新转义），没改过时才和原文对得上、照抄原文
+                    let rawJoined = MarkdownCodec.inline(Array(runs[i...close]), inCell: inCell)
                     let rendered = NSMutableAttributedString()
                     for sub in inner {
                         if sub.literal, let img = RichHTML.renderImageTag(sub.text, link: anchor.href, linkTitle: anchor.title, baseURL: baseURL) {
@@ -402,7 +404,7 @@ enum RichBridge {
                 return r
             }
         }
-        let p = NSMutableAttributedString(attributedString: paragraph(runsString(cellRuns, kind: .body, baseURL: baseURL),
+        let p = NSMutableAttributedString(attributedString: paragraph(runsString(cellRuns, kind: .body, baseURL: baseURL, inCell: true),
                                                                       kind: .body, block: block))
         if alignment != .natural,
            let style = (p.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle {
@@ -660,6 +662,7 @@ enum RichBridge {
         var item: Item
         let inDetails: Bool
         var quoteID: String? = nil
+        var keepEmpty = false   // 原文的 &nbsp;：在末尾也不去掉
     }
 
     static func blocks(from storage: NSAttributedString) -> [MDBlock] {
@@ -702,7 +705,8 @@ enum RichBridge {
                 }
                 continue
             }
-            items.append(Entry(item: item, inDetails: inDetails, quoteID: attrs[DMKey.quoteBlock] as? String))
+            items.append(Entry(item: item, inDetails: inDetails, quoteID: attrs[DMKey.quoteBlock] as? String,
+                               keepEmpty: attrs[DMKey.keepEmpty] != nil))
         }
         // 相邻两段引用编号不同：原来是空行隔开的两段，保存时不能连成一段
         var runID: String?   // 这一串相邻引用里最近的编号（新打的行没有编号）
@@ -719,7 +723,7 @@ enum RichBridge {
         }
         // 末尾的空段落没有意义，不写入文件
         while let last = items.last {
-            guard case .line(let l) = last.item, l.kind == .body, !last.inDetails,
+            guard case .line(let l) = last.item, l.kind == .body, !last.inDetails, !last.keepEmpty,
                   l.runs.allSatisfy({ $0.text.isEmpty && $0.image == nil }) else { break }
             items.removeLast()
         }
@@ -930,11 +934,11 @@ enum RichBridge {
                 var body: [Entry] = []
                 i += 1
                 while i < entries.count && entries[i].inDetails {
-                    body.append(Entry(item: entries[i].item, inDetails: false))
+                    body.append(Entry(item: entries[i].item, inDetails: false, keepEmpty: entries[i].keepEmpty))
                     i += 1
                 }
                 // 内容末尾的空段落（表格后为放光标补的）不写入文件，否则会保存成 &nbsp;
-                while let last = body.last, case .line(let l) = last.item, l.kind == .body,
+                while let last = body.last, !last.keepEmpty, case .line(let l) = last.item, l.kind == .body,
                       l.runs.allSatisfy({ $0.text.isEmpty && $0.image == nil }) {
                     body.removeLast()
                 }

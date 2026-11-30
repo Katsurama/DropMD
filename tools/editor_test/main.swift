@@ -2835,6 +2835,121 @@ do {
                   src.replacingOccurrences(of: "Edit this paragraph.", with: "Edit this paragraph.x"))
         }
     }
+    // 保存不丢字、不改没编辑的内容（第二批）
+    do {
+        @MainActor func editedElsewhere(_ body: String) -> String {
+            let src = "Edit me\n\n" + body
+            let tv = makeView(src)
+            tv.setSelectedRange(NSRange(location: 7, length: 0))
+            type(tv, "x")
+            return MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src)
+        }
+        // 大文档首尾各改一处：中间没改的段落照原文（超过比对上限时也不整篇改写）
+        var big = ""
+        for i in 0..<1050 { big += "para \(i)\n\n* x\(i)\n\n" }
+        let tv = makeView(big)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        type(tv, "A")
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length - 1, length: 0))
+        type(tv, "Z")
+        let saved = MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: big)
+        check("C1 大文档改两处其余不变", "\(saved.components(separatedBy: "\n* ").count - 1)", "1049")
+        check("C1 大文档首段", String(saved.prefix(7)), "Apara 0")
+
+        check("C3 <a> 里的转义不变", editedElsewhere("See <a href=\"https://e.com\">a \\*b\\* c</a>.\n"),
+              "Edit mex\n\nSee <a href=\"https://e.com\">a \\*b\\* c</a>.\n")
+        check("C4 文末 &nbsp; 保留", editedElsewhere("Hello\n\n&nbsp;\n"), "Edit mex\n\nHello\n\n&nbsp;\n")
+        check("C4 折叠块末尾 &nbsp; 保留", editedElsewhere("<details>\n<summary>S</summary>\n\nHello\n\n&nbsp;\n\n</details>\n"),
+              "Edit mex\n\n<details>\n<summary>S</summary>\n\nHello\n\n&nbsp;\n\n</details>\n")
+        do {   // 文末多按的回车仍不保存
+            let src = "Hello\n"
+            let tv = makeView(src)
+            tv.setSelectedRange(NSRange(location: 5, length: 0))
+            tv.insertNewline(nil)
+            tv.insertNewline(nil)
+            check("C4 文末空回车不保存", MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src), "Hello\n")
+        }
+        let fence = "```text\nExample:\n    ```\nEnd\n```\n\n# Chapter 2\n"
+        check("C5 缩进 4 格的 ``` 不结束代码块", makeView(fence).string, "Example:\n    ```\nEnd\nChapter 2\n")
+
+        // 在 <a> 链接文字里删字、插字：保存的是改后的文字
+        for (name, edit, want) in [
+            ("C2 <a> 里删字", { (tv: RichTextView) in tv.insertText("", replacementRange: (tv.string as NSString).range(of: "here")) },
+             "See [Click](https://e.com) .\n"),
+            ("C2 <a> 里插字", { (tv: RichTextView) in
+                tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "here").location, length: 0))
+                type(tv, "NEW ") }, "See [Click NEW here](https://e.com).\n"),
+        ] as [(String, (RichTextView) -> Void, String)] {
+            let src = "See <a href=\"https://e.com\">Click here</a>.\n"
+            let tv = makeView(src)
+            edit(tv)
+            check(name, MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src), want)
+        }
+        @MainActor func save(_ tv: RichTextView, _ src: String) -> String {
+            MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src)
+        }
+        do {   // 只改段落样式（设为列表）不算改链接文字：<a> 照原文
+            let src = "See <a href=\"https://e.com\" target=\"_blank\">Click here</a>.\n"
+            let tv = makeView(src)
+            tv.setSelectedRange(NSRange(location: 1, length: 0))
+            tv.setKind(.bullet(0))
+            check("C2 设为列表 <a> 不变", save(tv, src), "- See <a href=\"https://e.com\" target=\"_blank\">Click here</a>.\n")
+        }
+        do {   // 在 <a> 里打字再撤销：恢复照原文保存
+            let src = "See <a href=\"https://e.com\" target=\"_blank\">Click here</a>.\n"
+            let tv = makeView(src)
+            let host = UndoHost(); tv.delegate = host
+            tv.setSelectedRange(NSRange(location: (tv.string as NSString).range(of: "here").location, length: 0))
+            step(host) { type(tv, "N") }
+            host.um.undo()
+            check("C2 <a> 里打字后撤销", save(tv, src), src)
+        }
+        do {   // 两段一样的 <a> 挨着：只改第一段
+            let one = "<a href=\"https://e.com\" target=\"_blank\">ab</a>"
+            let src = one + one + "\n"
+            let tv = makeView(src)
+            tv.setSelectedRange(NSRange(location: 1, length: 0))
+            type(tv, "x")
+            check("C2 相邻相同 <a> 只改一段", save(tv, src), "[axb](https://e.com)" + one + "\n")
+        }
+        do {   // 链接里有图片：不能只改其中的字（保存时会变回去），整段删可以
+            let src = "See <a href=\"https://e.com\"><img src=\"a.png\" width=\"16\"> Docs</a>.\n"
+            let tv = makeView(src)
+            let docs = (tv.string as NSString).range(of: "Docs")
+            check("C2 图片链接里改字不接受", "\(tv.shouldChangeText(in: docs, replacementString: "Guide"))", "false")
+            var whole = NSRange()
+            _ = tv.textStorage!.attribute(DMKey.htmlInlineID, at: docs.location, longestEffectiveRange: &whole, in: NSRange(location: 0, length: tv.textStorage!.length))
+            check("C2 图片链接整段删可以", "\(tv.shouldChangeText(in: whole, replacementString: ""))", "true")
+        }
+        check("C3 表格里 <a> 的竖线不变", editedElsewhere("| Col |\n| --- |\n| <a href=\"https://e.com\">a \\| b</a> |\n"),
+              "Edit mex\n\n| Col |\n| --- |\n| <a href=\"https://e.com\">a \\| b</a> |\n")
+        do {   // 在 &nbsp; 那一行回车：不多出 &nbsp;
+            let src = "Hello\n\n&nbsp;\n"
+            let tv = makeView(src)
+            tv.setSelectedRange(NSRange(location: 6, length: 0))
+            tv.insertNewline(nil)
+            check("C4 &nbsp; 行回车不多出 &nbsp;", "\(save(tv, src).components(separatedBy: "&nbsp;").count - 1 <= 1)", "true")
+        }
+        // 列表项里的代码块含缩进的 ```：列表、代码块、后面的标题都照原文
+        elsewhereList: do {
+            let body = "- Item 1\n  ```text\n  Example:\n      ```\n  End\n  ```\n- Item 2\n\n# Chapter 2\n"
+            check("C5 列表里缩进的 ``` 改别处不变", editedElsewhere(body), "Edit mex\n\n" + body)
+            check("C5 列表后的标题仍是标题", "\(makeView(body).string.contains("\n# Chapter 2") == false)", "true")
+            break elsewhereList
+        }
+        do {   // 大文档：删掉开头一块分隔线、后面也有一样的分隔线，中间没改的块不被改写
+            var src = "***\n\n"
+            for i in 0..<1000 { src += "para \(i)\n\n* x\(i)\n\n" }
+            src += "___\n\nend\n"
+            let tv = makeView(src)
+            tv.setSelectedRange(NSRange(location: 0, length: 1))
+            tv.insertText("", replacementRange: tv.selectedRange())
+            tv.setSelectedRange(NSRange(location: (tv.string as NSString).length - 1, length: 0))
+            type(tv, "!")
+            let saved = save(tv, src)
+            check("C1 删开头分隔线后中间不变", "\(saved.components(separatedBy: "\n* ").count - 1)", "1000")
+        }
+    }
 print(failures == 0 ? "全部通过" : "失败 \(failures) 项")
     if failures > 0 { exit(1) }
 }

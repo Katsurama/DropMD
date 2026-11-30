@@ -99,8 +99,31 @@ extension MarkdownCodec {
             tail += 1
         }
         let n = a.count - head - tail, m = b.count - head - tail
-        // 中间超过 400 万格（如整篇大改）就不再逐块对比，改动的部分按标准写法写
-        guard n > 0, m > 0, n * m <= 4_000_000 else { return result }
+        guard n > 0, m > 0 else { return result }
+        guard n * m <= 4_000_000 else {
+            // 中间太大（长文档里相隔很远的两处改动）：不逐格对比，两边按顺序往后走，对不上时看哪边跳得近
+            // （旧的删了一块、还是新的插了一块），没改的块照样照抄原文。
+            // shortcut: 一次插入或删除超过 w 块时，那之后的块对不上、按标准写法写
+            let w = max(64, 4_000_000 / max(n, m))
+            var i = 0, j = 0
+            while i < n, j < m {
+                if a[head + i] == b[head + j] {
+                    result[head + i] = head + j
+                    i += 1
+                    j += 1
+                    continue
+                }
+                let skipNew = (j + 1..<min(m, j + w)).first(where: { b[head + $0] == a[head + i] }).map { $0 - j }
+                let skipOld = (i + 1..<min(n, i + w)).first(where: { a[head + $0] == b[head + j] }).map { $0 - i }
+                switch (skipOld, skipNew) {
+                case let (o?, s?): if o <= s { i += o } else { j += s }
+                case let (o?, nil): i += o
+                case let (nil, s?): j += s
+                case (nil, nil): i += 1; j += 1   // 这一块改了
+                }
+            }
+            return result
+        }
         var table = [[Int32]](repeating: [Int32](repeating: 0, count: m + 1), count: n + 1)
         for i in stride(from: n - 1, through: 0, by: -1) {
             for j in stride(from: m - 1, through: 0, by: -1) {

@@ -21,6 +21,7 @@ enum DMKey {
     static let start = NSAttributedString.Key("dm.start")        // Int：有序列表第一项的编号（不从 1 开始时）
     static let listCode = NSAttributedString.Key("dm.listcode")  // Bool：代码块属于上面的列表项（保存时缩进到项目下面）；true 表示前后有空行
     static let codeBlock = NSAttributedString.Key("dm.codeblock") // String：每个代码块不同，相邻的代码块才分得开
+    static let keepEmpty = NSAttributedString.Key("dm.keepEmpty")  // Bool：原文写了 &nbsp; 的空段落（文末也要保存）
     static let codeGap = NSAttributedString.Key("dm.codegap")  // Bool：相邻代码块之间显示的空行，不保存
     static let math = NSAttributedString.Key("dm.math")          // String：公式（显示为图片）的原文，如 $E=mc^2$、$$…$$
     static let link = NSAttributedString.Key("dm.link")          // String：链接地址

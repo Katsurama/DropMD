@@ -507,11 +507,12 @@ enum MarkdownCodec {
         var j = start
         var complex = false
         var fence: Fence?
+        var fenceIndent = 0   // 代码块开头那行的缩进
         var afterFence = false
         while j < lines.count {
             let l = lines[j]
             if let f = fence {
-                if isFenceClosing(l, f) {
+                if isFenceClosing(dropIndent(l, fenceIndent), f) {   // 和 listWithCode 一样：先去掉列表的缩进
                     fence = nil
                     afterFence = true
                 }
@@ -536,6 +537,7 @@ enum MarkdownCodec {
                 if w == 0 && (afterFence || startsBlock(l)) { break }
                 if w > 0, let f = fenceOpening(dropIndent(l, w)) {
                     fence = f
+                    fenceIndent = w
                     complex = true
                     afterFence = false
                     j += 1
@@ -795,6 +797,7 @@ enum MarkdownCodec {
     }
 
     private static func isFenceClosing(_ line: String, _ fence: Fence) -> Bool {
+        guard leadingWidth(line) <= 3 else { return false }   // 缩进 4 格及以上是代码内容，不是结束标记（CommonMark）
         let t = line.trimmingCharacters(in: .whitespaces)
         return t.count >= fence.count && t.allSatisfy { $0 == fence.mark }
     }

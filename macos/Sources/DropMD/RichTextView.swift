@@ -320,6 +320,7 @@ final class RichTextView: NSTextView {
             newValue[DMKey.softBreak] = nil   // 在换行后输入的空格不是换行
             newValue[DMKey.htmlInline] = nil  // 在行内 HTML / &nbsp; 旁输入的文字是普通文字
             newValue[DMKey.htmlInlineID] = nil
+            newValue[DMKey.keepEmpty] = nil   // 在 &nbsp; 段落里回车，新段落是普通空段落
             newValue[DMKey.htmlRaw] = nil     // 在展示型 HTML 块后面输入的文字是普通正文，否则整段被当成块、保存时丢字
             newValue[DMKey.htmlBlockID] = nil
             // 在原样内容（<span>、[^1] 等）后面输入的是普通文字：不跟着原样保存，否则打的 *字* 下次打开变成斜体。在它中间输入才算修改它
@@ -1007,6 +1008,8 @@ final class RichTextView: NSTextView {
     /// 整块删除、在块前后按回车另起一段、删掉块旁边的空段落照常可以；撤销、重做不拦
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
         if blocksHTMLEdit([affectedCharRange], [replacementString ?? ""]) { return false }
+        // replacementString 为 nil 是只改格式（如设为列表），不算改字
+        if let replacementString, prepareTextEdit([affectedCharRange], [replacementString]) { NSSound.beep(); return false }
         return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
     }
 
@@ -1014,7 +1017,67 @@ final class RichTextView: NSTextView {
     override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
         let strings = replacementStrings ?? Array(repeating: "", count: affectedRanges.count)
         if blocksHTMLEdit(affectedRanges.map(\.rangeValue), strings) { return false }
+        if let replacementStrings, prepareTextEdit(affectedRanges.map(\.rangeValue), replacementStrings) { NSSound.beep(); return false }
         return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+    }
+
+    /// 改字前：在 <a href> 的链接文字里改字，这段不再照原文写回，改按普通链接保存，否则改的字保存时又变回去；
+    /// 链接里有图片的只能整段删，不能改其中一部分（图片的宽高等写不成 Markdown 链接）。动过的 &nbsp; 空段落按普通空段落处理。
+    /// 返回 true：这次修改不接受
+    private func prepareTextEdit(_ ranges: [NSRange], _ strings: [String]) -> Bool {
+        guard isEditable, let storage = textStorage, storage.length > 0,
+              !(undoManager?.isUndoing ?? false), !(undoManager?.isRedoing ?? false) else { return false }
+        let ns = storage.string as NSString
+        let all = NSRange(location: 0, length: storage.length)
+        func id(at i: Int) -> String? {
+            guard i >= 0, i < storage.length else { return nil }
+            return storage.attribute(DMKey.htmlInlineID, at: i, effectiveRange: nil) as? String
+        }
+        var release: [NSRange] = []
+        for r in ranges {
+            var hits: [Int] = []
+            if r.length == 0 {
+                // 插在链接文字中间才算改它；插在两头是旁边的文字（粘贴的内容也可能落在这里）
+                if let a = id(at: r.location - 1), a == id(at: r.location) { hits.append(r.location - 1) }
+            } else {
+                storage.enumerateAttribute(DMKey.htmlInlineID, in: NSIntersectionRange(r, all)) { v, sub, _ in
+                    if v != nil { hits.append(sub.location) }
+                }
+            }
+            for i in hits {
+                var group = NSRange()
+                guard storage.attribute(DMKey.htmlInlineID, at: i, longestEffectiveRange: &group, in: all) != nil,
+                      let raw = storage.attribute(DMKey.htmlInline, at: i, effectiveRange: nil) as? String,
+                      raw.lowercased().hasPrefix("<a") else { continue }
+                if ns.substring(with: group).contains("\u{FFFC}") {
+                    let inside = r.length == 0 ? id(at: r.location) == id(at: i) : NSIntersectionRange(r, group) != group
+                    if inside { return true }
+                    continue
+                }
+                if !release.contains(where: { NSEqualRanges($0, group) }) { release.append(group) }
+            }
+        }
+        for g in release { removeWithUndo([DMKey.htmlInline, DMKey.htmlInlineID], g) }
+        for r in ranges {
+            let p = ns.paragraphRange(for: NSRange(location: r.location, length: min(r.length + 1, ns.length - r.location)))
+            storage.enumerateAttribute(DMKey.keepEmpty, in: p) { v, sub, _ in
+                if v != nil { removeWithUndo([DMKey.keepEmpty], sub) }
+            }
+        }
+        return false
+    }
+
+    /// 去掉这些属性，撤销时连同文字一起恢复
+    private func removeWithUndo(_ keys: [NSAttributedString.Key], _ range: NSRange) {
+        guard let storage = textStorage else { return }
+        var saved: [(NSAttributedString.Key, Any, NSRange)] = []
+        for key in keys {
+            storage.enumerateAttribute(key, in: range) { v, sub, _ in if let v { saved.append((key, v, sub)) } }
+            storage.removeAttribute(key, range: range)
+        }
+        undoManager?.registerUndo(withTarget: storage) { s in
+            for (key, v, sub) in saved where NSMaxRange(sub) <= s.length { s.addAttribute(key, value: v, range: sub) }
+        }
     }
 
     private func blocksHTMLEdit(_ ranges: [NSRange], _ strings: [String]) -> Bool {
