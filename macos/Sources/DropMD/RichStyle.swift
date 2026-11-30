@@ -63,26 +63,20 @@ enum PageMargin: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 编辑区这么宽时，左右各留多少：正文栏按编辑区宽度的比例算，再限定上下限；“宽”留白最多，“最窄”铺满。
-    /// screenWidth：屏幕显示宽度（点）。只影响“自动”：屏幕越小正文占比越高（1920 及以上 70%，最多 74.5%），
-    /// 正文最宽约 45 个字
-    func margin(for width: CGFloat, screenWidth: CGFloat? = nil) -> CGFloat {
-        let ratio: CGFloat, lower: CGFloat, upper: CGFloat
+    /// 编辑区这么宽时（文档里的尺寸），左右各留多少；窗口再窄也留 32，“最窄”就是两边 32。
+    /// “自动”照 GitHub 单页 Markdown：正文栏在屏幕上最宽 1012，窄时铺满。自动字号把整页放大时（magnification），
+    /// 文档里的上限跟着变小，屏幕上看始终一样宽：笔记本上字大、一行字少，外接显示器上和 GitHub 一样
+    /// 其他档按编辑区宽度的比例算，再限定上下限
+    func margin(for width: CGFloat, magnification: CGFloat = 1) -> CGFloat {
+        let column: CGFloat
         switch self {
-        case .wide: (ratio, lower, upper) = (0.62, 640, 960)
-        // 自动：正文最宽约 45 个汉字（正文 16 号字；字号放大时这里的尺寸一起放大），一行不会长到读着累
-        case .auto: (ratio, lower, upper) = (0.70 + 0.15 * (1 - Self.screenFactor(screenWidth)), 672, 45 * RichStyle.bodySize)
-        case .standard: (ratio, lower, upper) = (0.70, 672, 1100)
-        case .narrow: (ratio, lower, upper) = (0.80, 720, 1280)
+        case .auto: column = min(width, 1012 / max(magnification, 0.1))
+        case .wide: column = min(max(640, width * 0.62), 960)
+        case .standard: column = min(max(672, width * 0.70), 1100)
+        case .narrow: column = min(max(720, width * 0.80), 1280)
         case .none: return 32
         }
-        let column = min(max(lower, width * ratio), upper)
-        return max(32, ((width - column) / 2).rounded())   // 窗口再窄也留 32
-    }
-
-    static func screenFactor(_ screenWidth: CGFloat?) -> CGFloat {
-        guard let screenWidth, screenWidth > 0 else { return 1 }
-        return min(max(screenWidth / 1920, 0.7), 1)
+        return max(32, ((width - column) / 2).rounded())
     }
 }
 

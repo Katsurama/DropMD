@@ -289,17 +289,15 @@ MainActor.assumeIsolated {
         tv.setSelectedRange(NSRange(location: 5, length: 2)); type(tv, "字")
         check("跨格选中后打字", save(tv, s).contains("1") && save(tv, s).contains("字") ? "都在" : save(tv, s), "都在")
     }
-    // 页边距：窗口窄时最少留 32；自动时窗口越宽文字栏越宽，但不超过约 45 个字（720）；最窄时铺满
-    for (m, w, want) in [(PageMargin.auto, 700, 32), (.auto, 1000, 150), (.auto, 1357, 319), (.auto, 1700, 490), (.auto, 2400, 840),
+    // 页边距：窗口窄时最少留 32；“自动”照 GitHub，正文栏在屏幕上最宽 1012；最窄时两边 32
+    for (m, w, want) in [(PageMargin.auto, 700, 32), (.auto, 1000, 32), (.auto, 1357, 173), (.auto, 1700, 344), (.auto, 2400, 694),
                          (.wide, 1700, 370), (.standard, 1700, 300), (.narrow, 1700, 210), (.none, 1700, 32), (.wide, 500, 32)] as [(PageMargin, CGFloat, CGFloat)] {
         check("页边距 \(m.rawValue) \(Int(w))", "\(Int(m.margin(for: w)))", "\(Int(want))")
     }
-    // 屏幕显示宽度：1920 及以上占比 70%，屏幕越小占比越高（最多 74.5%）；只影响“自动”
-    check("自动页边距 1920 屏", "\(Int(PageMargin.auto.margin(for: 1700, screenWidth: 1920)))", "490")
-    check("自动页边距 1512 屏放大窗口", "\(Int(PageMargin.auto.margin(for: 1452, screenWidth: 1512)))", "366")
-    check("自动页边距 1512 屏正文不超过上限", "\(Int(PageMargin.auto.margin(for: 1700, screenWidth: 1512)))", "490")
-    check("自动页边距 1024 屏", "\(Int(PageMargin.auto.margin(for: 1000, screenWidth: 1024)))", "140")
-    check("标准页边距不受屏幕影响", "\(Int(PageMargin.standard.margin(for: 1700, screenWidth: 1280)))", "300")
+    // 自动字号放大 1.25 倍（笔记本）：文档里的正文栏变窄，屏幕上仍是 1012
+    let zoomed = PageMargin.auto.margin(for: 1210, magnification: 1.25)
+    check("自动页边距放大时屏幕上仍是 1012（留白取整差 1 以内）", "\(abs((1210 - 2 * zoomed) * 1.25 - 1012) <= 2)", "true")
+    check("标准页边距不受字号放大影响", "\(Int(PageMargin.standard.margin(for: 1700, magnification: 1.25)))", "300")
     // 双页原文的列表按钮：缩进保留，空行不加标记，勾选状态不丢
     for (name, lines, prefix, numbered, want) in [
         ("加列表", ["a", "", "b"], "- ", false, ["- a", "", "- b"]),
