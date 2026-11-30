@@ -97,15 +97,17 @@ enum TextScale: String, CaseIterable, Identifiable {
     }
 
     /// 放大倍数。中 = 原来的大小，大 = 正文大 2 号，小 = 小 1 号。
-    /// 自动：屏幕点越密（笔记本）字越小，按每英寸的点数放大，最多 1.25 倍；窗口很窄时不放大
+    /// 自动：正文从 17 号起（比“中”大一号，长文好读；苹果正文默认也是 17），屏幕点越密（笔记本）再按每英寸的点数放大，
+    /// 最多再放大 1.25 倍；窗口很窄时只用 17 号，不再放大
     func scale(screen: NSScreen?, viewWidth: CGFloat) -> CGFloat {
         switch self {
         case .large: return 18 / 16
         case .medium: return 1
         case .small: return 15 / 16
         case .auto:
-            guard viewWidth >= 760 else { return 1 }
-            return DocLanguage.autoScreenScale(screen)
+            let base: CGFloat = 17 / 16
+            guard viewWidth >= 760 else { return base }
+            return base * DocLanguage.autoScreenScale(screen)
         }
     }
 

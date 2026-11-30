@@ -2125,7 +2125,8 @@ MainActor.assumeIsolated {
     do {
         check("字号缩放固定比例", "\(TextScale.large.scale(screen: nil, viewWidth: 500)) \(TextScale.medium.scale(screen: nil, viewWidth: 500)) \(TextScale.small.scale(screen: nil, viewWidth: 500))",
               "\(18.0 / 16.0) 1.0 \(15.0 / 16.0)")
-        check("字号自动在窄窗口时不放大", "\(TextScale.auto.scale(screen: NSScreen.main, viewWidth: 700))", "1.0")
+        check("字号自动在窄窗口时只用 17 号，不按屏幕放大", "\(TextScale.auto.scale(screen: NSScreen.main, viewWidth: 700))", "\(17.0 / 16.0)")
+        check("字号自动从 17 号起", "\(TextScale.auto.scale(screen: nil, viewWidth: 1200))", "\(17.0 / 16.0)")
         let oldScale = UserDefaults.standard.string(forKey: "textScale")
         defer {
             if let oldScale { UserDefaults.standard.set(oldScale, forKey: "textScale") }
