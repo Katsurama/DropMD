@@ -24,7 +24,7 @@ enum DocLanguage: String, CaseIterable, Identifiable {
         case .auto, .zhCN: return Self.bundled("MiSans-Regular") ?? "PingFangSC-Regular"
         case .zhHK: return Self.bundled("MiSansTC") ?? "PingFangHK-Regular"
         case .zhTW: return Self.bundled("MiSansTC") ?? "PingFangTC-Regular"
-        case .ja: return "HiraginoSans-W3"
+        case .ja: return "HiraginoSans-W4"   // W3 比 MiSans 细、整页发灰
         case .ko: return "AppleSDGothicNeo-Regular"
         }
     }

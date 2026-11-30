@@ -12,13 +12,14 @@ enum RichHTML {
     /// 扫描成对的 `<div align="left|center|right">` ... `</div>` 独立块，返回标签块索引与中间块继承对齐方式。
     /// 普通无 align 属性或未配对的 `<div>` 不会命中，保留原样代码卡片编辑行为。
     static func pairedAlignDivs(in blocks: [MDBlock]) -> PairedDivs {
-        var stack: [(index: Int, alignment: NSTextAlignment)] = []
-        var pairs: [(open: Int, close: Int, alignment: NSTextAlignment)] = []
+        var stack: [(index: Int, alignment: NSTextAlignment?)] = []
+        var pairs: [(open: Int, close: Int, alignment: NSTextAlignment?)] = []
         for (idx, block) in blocks.enumerated() {
             guard case .raw(let text) = block else { continue }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let align = openingAlignDiv(trimmed) {
-                stack.append((idx, align))
+            let open = openingContainerDiv(trimmed)
+            if open.isContainer {
+                stack.append((idx, open.alignment))
             } else if trimmed.lowercased() == "</div>", let top = stack.popLast() {
                 pairs.append((top.index, idx, top.alignment))
             }
@@ -29,20 +30,22 @@ enum RichHTML {
         for pair in pairs.sorted(by: { $0.open < $1.open }) {
             tags.insert(pair.open)
             tags.insert(pair.close)
-            if pair.open + 1 < pair.close {
+            if let alignment = pair.alignment, pair.open + 1 < pair.close {   // 只写了 lang 的不改对齐
                 for k in (pair.open + 1)..<pair.close {
-                    alignments[k] = pair.alignment
+                    alignments[k] = alignment
                 }
             }
         }
         return PairedDivs(tags: tags, alignments: alignments)
     }
 
-    /// 整段是否为单个 `<div align="left|center|right">` 开标签
-    private static func openingAlignDiv(_ trimmed: String) -> NSTextAlignment? {
-        guard let m = firstMatch(openDivRegex, in: trimmed), m.range.length == trimmed.utf16.count else { return nil }
+    /// 整段是否为单个 `<div align="left|center|right">` 或 `<div lang="…">`（标明语言，如 README 的日文版）开标签：
+    /// 这两种只是外框，单页里不显示标签本身
+    private static func openingContainerDiv(_ trimmed: String) -> (isContainer: Bool, alignment: NSTextAlignment?) {
+        guard let m = firstMatch(openDivRegex, in: trimmed), m.range.length == trimmed.utf16.count else { return (false, nil) }
         let attrs = parseAttributes(trimmed)
-        return alignment(attrs["align"])
+        if let align = alignment(attrs["align"]) { return (true, align) }
+        return (attrs["lang"] != nil, nil)
     }
 
     /// 生成零高度隐藏容器标记段落（仅保存原始 `<div ...>` / `</div>`）

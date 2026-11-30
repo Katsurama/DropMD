@@ -2950,6 +2950,21 @@ do {
             check("C1 删开头分隔线后中间不变", "\(saved.components(separatedBy: "\n* ").count - 1)", "1000")
         }
     }
+    // 日语排版：<div lang> 外框不显示、保存不变；冬青黑体的行和中文一样高
+    do {
+        let src = "<div lang=\"ja\">\n\n本文です。\n\n</div>\n"
+        let tv = makeView(src)
+        check("div lang 不显示标签", "\(tv.string.contains("<div") || tv.string.contains("</div>"))", "false")
+        check("div lang 不改保持原文", MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src), src)
+        @MainActor func firstLineHeight(_ text: String, _ lang: DocLanguage) -> CGFloat {
+            let v = makeView(text)
+            let fixer = LanguageFontFixer(); fixer.language = lang
+            fixer.apply(to: v.textStorage!)
+            v.layoutManager!.ensureLayout(for: v.textContainer!)
+            return v.layoutManager!.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).height.rounded()
+        }
+        check("日语和中文行高一样", "\(firstLineHeight("表示言語は自動で選ばれます。\n\n次\n", .ja))", "\(firstLineHeight("界面语言会自动选择。\n\n次\n", .zhCN))")
+    }
 print(failures == 0 ? "全部通过" : "失败 \(failures) 项")
     if failures > 0 { exit(1) }
 }

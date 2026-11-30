@@ -308,7 +308,17 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                        lineFragmentUsedRect: UnsafeMutablePointer<NSRect>, baselineOffset: UnsafeMutablePointer<CGFloat>,
                        in textContainer: NSTextContainer, forGlyphRange glyphRange: NSRange) -> Bool {
         let chars = characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        guard chars.length > 0, hiddenRanges.contains(where: { NSIntersectionRange($0, chars) == chars }) else { return false }
+        guard chars.length > 0 else { return false }
+        guard hiddenRanges.contains(where: { NSIntersectionRange($0, chars) == chars }) else {
+            // 冬青黑体（日语）比 MiSans 矮一截，同样的行距看着挤：按字号补高 1/4，上下各一半，和中文一样高
+            guard let font = textStorage?.attribute(.font, at: chars.location, effectiveRange: nil) as? NSFont,
+                  font.familyName == "Hiragino Sans" else { return false }
+            let extra = (font.pointSize / 4).rounded()
+            lineFragmentRect.pointee.size.height += extra
+            lineFragmentUsedRect.pointee.size.height += extra
+            baselineOffset.pointee += extra / 2
+            return true
+        }
         lineFragmentRect.pointee.size.height = 0
         lineFragmentUsedRect.pointee.size.height = 0
         baselineOffset.pointee = 0
