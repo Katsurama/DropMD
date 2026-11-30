@@ -16,7 +16,7 @@ enum RemoteImages {
         c.totalCostLimit = 100 << 20
         return c
     }()
-    /// 下载中或下载失败的地址：开关切换前不再重复下载
+    /// 下载中或下载失败的地址：开关切换前不再重复下载（下载成功的会移出）
     private static var attempted: Set<String> = []
     private static let session = URLSession(configuration: .ephemeral, delegate: RedirectGuard(), delegateQueue: nil)
 
@@ -54,7 +54,10 @@ enum RemoteImages {
         guard let (image, bytes) = await download(url) else { return }
         // 下载期间关掉了开关：丢掉，不显示（和关开关清缓存用同一把锁，不会清完又放回去）
         let keep = lock.withLock {
-            if enabled { cache.setObject(image, forKey: path as NSString, cost: bytes) }
+            if enabled {
+                cache.setObject(image, forKey: path as NSString, cost: bytes)
+                attempted.remove(path)   // 下载成功的不留在名单里：缓存满了被清掉后，下次显示时能重新下载
+            }
             return enabled
         }
         guard keep else { return }

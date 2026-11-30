@@ -188,7 +188,7 @@ extension RichTextView {
         changeAttributes(in: range) { a in
             if a[DMKey.image] != nil || a[DMKey.math] != nil || a[DMKey.literal] != nil { return a }
             var b = a
-            for key in [DMKey.inlineCode, DMKey.kbd, DMKey.highlight] { b[key] = nil }
+            for key in [DMKey.inlineCode, DMKey.kbd, DMKey.highlight, DMKey.underline] { b[key] = nil }
             for key: NSAttributedString.Key in [.backgroundColor, .superscript, .obliqueness, .strikethroughStyle] { b[key] = nil }
             if b[DMKey.link] == nil {
                 b[.underlineStyle] = nil

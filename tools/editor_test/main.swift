@@ -1,5 +1,8 @@
 // 单页编辑器的按键行为测试：在离屏的编辑区中模拟输入、回车、Tab、退格，检查得到的 Markdown。
 import AppKit
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 /// 测试中不需要真正的编辑器窗口控制器（EditorAction.swift 引用了这个类型）
 @MainActor final class EditorController { func perform(_ a: EditorAction) {} }
@@ -640,6 +643,9 @@ MainActor.assumeIsolated {
         check("标题粘贴到一行中间不改这一行",
               paste(rtf: "标题", html: "<h1>标题</h1>", into: "前后\n", at: 1), "前标题后\n")
         check("对不上的文字不标斜体", paste(rtf: "正文\n", html: "<p><i>别的</i></p>"), "正文\n")
+        check("粘贴网页：几个标题都以 ☐ 开头",
+              paste(rtf: "☐ 一号标题\n☐ 二号标题\n☐ 三号标题\n", html: "<h1>☐ 一号标题</h1><h2>☐ 二号标题</h2><h3>☐ 三号标题</h3>"),
+              "# 一号标题\n\n## 二号标题\n\n### 三号标题\n")
     }
     // 复制粘贴公式（用单独的剪贴板，不影响系统剪贴板）
     do {
@@ -2975,6 +2981,106 @@ do {
             return v.layoutManager!.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).height.rounded()
         }
         check("日语和中文行高一样", "\(firstLineHeight("表示言語は自動で選ばれます。\n\n次\n", .ja))", "\(firstLineHeight("界面语言会自动选择。\n\n次\n", .zhCN))")
+    }
+    // 审查第二批：保存往返
+    do {
+        @MainActor func elsewhere(_ body: String) -> String {
+            let src = "Edit me\n\n" + body
+            let tv = makeView(src)
+            tv.setSelectedRange(NSRange(location: 7, length: 0))
+            type(tv, "x")
+            return MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src)
+        }
+        @MainActor func reopened(_ src: String, at loc: Int) -> (String, String) {
+            let tv = makeView(src)
+            tv.setSelectedRange(NSRange(location: loc, length: 0))
+            type(tv, "x")
+            let saved = MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src)
+            return (makeView(saved).string, tv.string)
+        }
+        let h = reopened("# C \\#\n", at: 1)
+        check("D6 标题末尾的 # 保存后还在", h.0, h.1)
+        let c = reopened("a `  foo  ` b\n", at: 0)
+        check("D7 行内代码两头的空格保存后还在", c.0, c.1)
+        let blank = reopened("a `   ` b\n", at: 0)
+        check("D7 全是空格的行内代码保存后不变", blank.0, blank.1)
+        check("D8 一行 CRLF 不把全文改成 CRLF", "\(elsewhere("b\r\n\nc\n").unicodeScalars.contains("\r"))", "false")
+        do {
+            let src = "a\r\n\r\nb\r\n"
+            let tv = makeView(src)
+            tv.setSelectedRange(NSRange(location: 1, length: 0))
+            type(tv, "x")
+            check("D8 全是 CRLF 的文件照旧 CRLF", MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src), "ax\r\n\r\nb\r\n")
+        }
+        check("D9 缩进的 <img> 改别处不变", elsewhere("  <img src=\"logo.png\" width=\"200\">\n"),
+              "Edit mex\n\n  <img src=\"logo.png\" width=\"200\">\n")
+        check("D9 链接里的 <u> 改别处不变", elsewhere("[<u>Imp</u>](https://e.com)\n"), "Edit mex\n\n[<u>Imp</u>](https://e.com)\n")
+        do {   // 链接上去掉用户的下划线：保存成普通链接，链接本身的下划线还显示
+            let src = "[<u>Imp</u>](https://e.com)\n"
+            let tv = makeView(src)
+            tv.setSelectedRange(NSRange(location: 0, length: 3))
+            tv.toggle(.underline)
+            check("D9 链接去掉 <u>", md(tv), "[Imp](https://e.com)\n")
+            check("D9 链接本身的下划线还在", "\((tv.textStorage!.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int) ?? 0)", "1")
+        }
+    }
+    // 审查第三批
+    do {
+        check("E1 待办里正文自己的引号不动",
+              SiriAIManager.formatTaskList(["\"API\" docs for \"auth\""]), "- [ ] \"API\" docs for \"auth\"")
+        check("E1 每条各自被引号包着",
+              SiriAIManager.parseSummaryBullets(from: "\"- 甲\"\n\"- 乙\"").joined(separator: "|"), "甲|乙")
+        check("E5 包着的要点里还有引号",
+              SiriAIManager.parseSummaryBullets(from: "- \"- \"DropMD\" 是编辑器\"").joined(separator: "|"), "\"DropMD\" 是编辑器")
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *) {
+            let ctx = LanguageModelSession.GenerationError.Context(debugDescription: "")
+            check("E6 超出模型上限换成“内容太长”",
+                  "\(SiriAIManager.friendly(LanguageModelSession.GenerationError.exceededContextWindowSize(ctx)) is SiriAIManager.TooLongError)", "true")
+            check("E6 被拦截换成“敏感话题”",
+                  "\(SiriAIManager.friendly(LanguageModelSession.GenerationError.guardrailViolation(ctx)) is SiriAIManager.GuardrailError)", "true")
+        }
+        #endif
+        // 文档开头的 <div lang>：打开时光标在第一个看得见的字上，能打字；退格不会悄悄删掉看不见的标签
+        let src = "<div lang=\"ja\">\n\n本文\n\n</div>\n"
+        let tv = makeView(src)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        check("E2 光标不停在看不见的标签上", "\(tv.selectedRange().location)", "1")
+        type(tv, "x")
+        check("E2 开头能打字", MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src),
+              "<div lang=\"ja\">\n\nx本文\n\n</div>\n")
+        let tv2 = makeView(src)
+        tv2.setSelectedRange(NSRange(location: 1, length: 0))
+        tv2.deleteBackward(nil)
+        check("E2 退格不删看不见的标签", MarkdownCodec.serialize(RichBridge.blocks(from: tv2.textStorage!), preserving: src), src)
+        // <div lang> 里面套着普通的 <div class>：各自配对，只隐藏外框
+        let nested = makeView("<div lang=\"ja\">\n\n<div class=\"note\">\n\n注意\n\n</div>\n\n本文\n\n</div>\n").string
+        check("E3 套着的 div 各自配对", "\(nested.contains("<div lang")) \(nested.contains("<div class")) \(nested.components(separatedBy: "</div>").count - 1)", "false true 1")
+        let centered = makeView("<div align=\"center\">\n\n<div class=\"note\">\n\n注意\n\n</div>\n\n本文\n\n</div>\n")
+        let body = (centered.string as NSString).range(of: "本文").location
+        check("E3 套着普通 div 时外框的居中照样生效",
+              "\(((centered.textStorage!.attribute(.paragraphStyle, at: body, effectiveRange: nil) as? NSParagraphStyle)?.alignment ?? .natural) == .center)", "true")
+        // 日语：以行内代码开头的行、文末空行，和普通日语行一样高
+        @MainActor func lineHeight(_ text: String, _ lang: DocLanguage, extra: Bool = false) -> CGFloat {
+            let v = makeView(text)
+            let fixer = LanguageFontFixer(); fixer.language = lang
+            fixer.apply(to: v.textStorage!)
+            v.layoutManager!.ensureLayout(for: v.textContainer!)
+            return (extra ? v.layoutManager!.extraLineFragmentRect.height : v.layoutManager!.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).height).rounded()
+        }
+        check("E4 以行内代码开头的日语行也补高", "\(lineHeight("`code` の説明です\n\n次\n", .ja))", "\(lineHeight("説明です\n\n次\n", .ja))")
+        check("E9 日语文末空行和中文一样高", "\(lineHeight("説明です\n", .ja, extra: true))", "\(lineHeight("说明\n", .zhCN, extra: true))")
+        // 从别的 App 贴进带下划线的文字，再加链接：保存成 <u>
+        let pv = makeView("\n")
+        let u = NSAttributedString(string: "hello", attributes: [.font: NSFont.systemFont(ofSize: 14), .underlineStyle: NSUnderlineStyle.single.rawValue])
+        let board = NSPasteboard(name: NSPasteboard.Name("DropMDTest5-\(ProcessInfo.processInfo.processIdentifier)"))
+        board.clearContents()
+        board.setData(try! u.data(from: NSRange(location: 0, length: u.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]), forType: .rtf)
+        _ = pv.readSelection(from: board)
+        board.releaseGlobally()
+        pv.setSelectedRange(NSRange(location: 0, length: 5))
+        pv.setLink("https://e.com")
+        check("E-B3 贴进的下划线加链接后保留", md(pv), "[<u>hello</u>](https://e.com)\n")
     }
 print(failures == 0 ? "全部通过" : "失败 \(failures) 项")
     if failures > 0 { exit(1) }

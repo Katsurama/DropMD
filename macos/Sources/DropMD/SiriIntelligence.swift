@@ -174,12 +174,22 @@ enum SiriAIManager {
     @available(macOS 26.0, *)
     static var localModel: SystemLanguageModel { SystemLanguageModel(guardrails: .permissiveContentTransformations) }
 
+    /// 模型的英文错误换成界面语言的说明：被安全拦截或拒答 → GuardrailError，超出模型一次能处理的长度 → TooLongError；
+    /// 其他错误返回 nil，照原样显示。macOS 27 起抛 LanguageModelError，macOS 26 还是 GenerationError
     @available(macOS 26.0, *)
-    static func isGuardrail(_ error: Error) -> Bool {
-        // macOS 27 起抛 LanguageModelError；macOS 26 还是 GenerationError
-        if #available(macOS 27.0, *), case .guardrailViolation? = error as? LanguageModelError { return true }
-        if case .guardrailViolation? = error as? LanguageModelSession.GenerationError { return true }
-        return false
+    static func friendly(_ error: Error) -> Error? {
+        if #available(macOS 27.0, *), let e = error as? LanguageModelError {
+            switch e {
+            case .guardrailViolation, .refusal: return GuardrailError()
+            case .contextSizeExceeded: return TooLongError()
+            default: return nil
+            }
+        }
+        switch error as? LanguageModelSession.GenerationError {
+        case .guardrailViolation?, .refusal?: return GuardrailError()
+        case .exceededContextWindowSize?: return TooLongError()
+        default: return nil
+        }
     }
     #endif
 
@@ -208,8 +218,8 @@ enum SiriAIManager {
         let localSession = LanguageModelSession(model: localModel, instructions: instructions(false))
         do {
             return try await operation(localSession, false)
-        } catch where isGuardrail(error) {
-            throw GuardrailError()
+        } catch {
+            throw friendly(error) ?? error
         }
     }
     #endif
@@ -357,8 +367,8 @@ enum SiriAIManager {
             let session = LanguageModelSession(model: localModel, instructions: directInstructions)
             do {
                 rawBullets = try await session.respond(to: chunks[0]).content
-            } catch where isGuardrail(error) {
-                throw GuardrailError()
+            } catch {
+                throw friendly(error) ?? error
             }
         } else {
             // 长文分段提炼要点，再合并由新会话汇总（纯本机离线运行，避免超出上下文上限）
@@ -374,7 +384,9 @@ enum SiriAIManager {
                 let part: String
                 do {
                     part = try await s.respond(to: "Part \(i + 1):\n\n\(chunk)").content
-                } catch where isGuardrail(error) {
+                } catch {
+                    let mapped = friendly(error)
+                    guard mapped is GuardrailError else { throw mapped ?? error }
                     skipped += 1   // 这一段被拦：跳过，用其余部分出摘要
                     continue
                 }
@@ -382,7 +394,11 @@ enum SiriAIManager {
                 if !clean.isEmpty { partials.append(clean) }
             }
             try Task.checkCancellation()
-            guard !partials.isEmpty else { throw GuardrailError() }
+            // 每段都没写出东西：有被拦的段才说是敏感话题，否则按“没提取到要点”处理
+            guard !partials.isEmpty else {
+                if skipped > 0 { throw GuardrailError() }
+                return []
+            }
             let combineInstructions = """
             Synthesize the following excerpt summaries from the entire document into 3 to 5 concise, non-redundant overall bullet points in the exact same language.
             Each line must start with "- ".
@@ -391,8 +407,8 @@ enum SiriAIManager {
             let finalSession = LanguageModelSession(model: localModel, instructions: combineInstructions)
             do {
                 rawBullets = try await finalSession.respond(to: partials.joined(separator: "\n\n")).content
-            } catch where isGuardrail(error) {
-                throw GuardrailError()
+            } catch {
+                throw friendly(error) ?? error
             }
         }
         let bullets = parseSummaryBullets(from: rawBullets)
@@ -405,11 +421,14 @@ enum SiriAIManager {
 
     static func parseSummaryBullets(from raw: String) -> [String] {
         var stripped = stripOuterMarkdownFence(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        // 模型有时把整个列表放在一对引号里返回："- 甲\n- 乙"
-        for (open, close) in [("\"", "\""), ("“", "”")]
-        where stripped.count >= 2 && stripped.hasPrefix(open) && stripped.hasSuffix(close) {
+        // 模型有时把整个列表放在一对引号里返回："- 甲\n- 乙"。只认引号后面紧跟列表标记、中间再没有别的引号的，
+        // 否则会改坏正文自己的引号（待办也用这里：“API” docs for “auth”）
+        let quoteMarks = "\"“”＂"
+        if stripped.count >= 2, let first = stripped.first, let last = stripped.last,
+           "\"“＂".contains(first), "\"”＂".contains(last),
+           stripped.dropFirst().trimmingCharacters(in: .whitespaces).range(of: #"^(?:[-*•]|\d+[.)])\s"#, options: .regularExpression) != nil,
+           !stripped.dropFirst().dropLast().contains(where: { quoteMarks.contains($0) }) {
             stripped = String(stripped.dropFirst().dropLast())
-            break
         }
         return stripped.components(separatedBy: .newlines)
             .map { line -> String in
@@ -430,7 +449,12 @@ enum SiriAIManager {
                 }
                 // 整条被一对引号包着、中间没有别的引号："正文。" → 正文。正文自己带的引号（"DropMD" 是…）不动
                 let quotes = "\"“”＂"
-                if openedQuote, let last = s.last, quotes.contains(last), !s.dropLast().contains(where: { quotes.contains($0) }) {
+                // 去掉了开头引号：末尾的引号去掉后剩下的引号还成对，才是和开头配对的那个（"- "DropMD" 是编辑器"）
+                func balanced(_ t: Substring) -> Bool {
+                    t.filter { $0 == "\"" }.count % 2 == 0 && t.filter { $0 == "＂" }.count % 2 == 0
+                        && t.filter { $0 == "“" }.count == t.filter { $0 == "”" }.count
+                }
+                if openedQuote, let last = s.last, quotes.contains(last), balanced(s.dropLast()) {
                     s = String(s.dropLast()).trimmingCharacters(in: .whitespaces)
                 } else if s.count >= 2, let first = s.first, let last = s.last, "\"“＂".contains(first), "\"”＂".contains(last),
                           !s.dropFirst().dropLast().contains(where: { quotes.contains($0) }) {

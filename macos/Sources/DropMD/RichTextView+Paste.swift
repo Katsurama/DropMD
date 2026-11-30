@@ -8,8 +8,12 @@ extension RichTextView {
     func cleanPasted(_ range: NSRange, html: String? = nil, inDetails: Bool = false, kind: RichKind? = nil) {
         let lists = pastedLists(range)   // 清理格式前先记下：清理后系统的列表信息就没了
         normalizePasted(range, inDetails: inDetails, kind: kind)
-        if let html { applyHTMLFormats(html, range) }
-        listify(lists)
+        // 标题去掉开头的 ☐ 会少几个字：后面列表段落的位置跟着挪
+        let shifts = html.map { applyHTMLFormats($0, range) } ?? []
+        listify(lists.map { p, depth in
+            let d = shifts.filter { $0.at < p.location }.reduce(0) { $0 + $1.delta }
+            return (NSRange(location: p.location + d, length: p.length), depth)
+        })
     }
 
     private static let htmlToken = try! NSRegularExpression(pattern: #"<!--.*?-->|<(/?)([a-zA-Z][a-zA-Z0-9]*)([^>]*)>|[^<]+"#, options: .dotMatchesLineSeparators)
@@ -49,11 +53,12 @@ extension RichTextView {
 
     /// 系统读剪贴板时丢掉两样：中文的粗体、斜体（网页的字体没有对应字形）和标题（读成粗体正文）。HTML 里还写着：
     /// 只读它的文字，不交给系统的网页读取。按顺序逐段对上粘贴的文字，对不上的段不处理，所以不会标错地方
-    private func applyHTMLFormats(_ html: String, _ range: NSRange) {
+    /// 返回标题去掉开头 ☐ 时少了字的位置和字数（后面列表段落的位置要跟着挪）
+    private func applyHTMLFormats(_ html: String, _ range: NSRange) -> [(at: Int, delta: Int)] {
         // 超过 1 MB 的 HTML 跳过解析，避免粘贴超大网页内容时卡顿
-        guard let storage = textStorage, html.utf8.count < 1_000_000 else { return }
+        guard let storage = textStorage, html.utf8.count < 1_000_000 else { return [] }
         let chunks = Self.htmlChunks(html)
-        guard chunks.contains(where: { $0.bold || $0.italic || $0.heading > 0 }) else { return }
+        guard chunks.contains(where: { $0.bold || $0.italic || $0.heading > 0 }) else { return [] }
         let ns = storage.string as NSString
         let end = NSMaxRange(range)
         var from = range.location
@@ -85,15 +90,19 @@ extension RichTextView {
             }
         }
         func compact(_ s: String) -> String { s.filter { !$0.isWhitespace } }
-        for (start, h) in headings {
+        var shifts: [(at: Int, delta: Int)] = []
+        // 从后往前改：前面的标题去掉 ☐ 少了字，后面标题的位置不受影响
+        for (start, h) in headings.sorted(by: { $0.key > $1.key }) {
             let para = paragraphRange(at: start)
             let attrs = paragraphAttributes(para)
             let kind = RichBridge.kind(of: attrs)
             // 整段都是标题才改：粘贴到一行中间或表格单元格里时不动这一行
             if kind == .body, RichBridge.tableBlock(of: attrs) == nil, compact(ns.substring(with: para)) == compact(h.text) {
-                restyle(para, to: .heading(h.level), from: kind)
+                let delta = restyle(para, to: .heading(h.level), from: kind)
+                if delta != 0 { shifts.append((para.location, delta)) }
             }
         }
+        return shifts
     }
 
     /// 粘贴内容里系统标成列表的段落（文本编辑、Word、网页的列表带 NSTextList）及其层级
@@ -117,6 +126,7 @@ extension RichTextView {
     private func listify(_ paras: [(NSRange, Int)]) {
         guard let storage = textStorage else { return }
         for (p, depth) in paras.reversed() {   // 从后往前改，前面段落的位置不变
+            guard NSMaxRange(p) <= storage.length else { continue }
             let text = (storage.string as NSString).substring(with: p)
             guard let m = text.range(of: #"^\t*(\S{1,4})\t"#, options: .regularExpression) else { continue }
             let marker = text[m].trimmingCharacters(in: .whitespaces)
@@ -134,7 +144,7 @@ extension RichTextView {
         .font, .underlineStyle, .strikethroughStyle, .obliqueness, .link, .attachment, .superscript,
         DMKey.inlineCode, DMKey.kbd, DMKey.highlight, DMKey.literal, DMKey.link, DMKey.title, DMKey.linkTitle,
         DMKey.imageID, DMKey.imageWidth, DMKey.imageHeight, DMKey.softBreak, DMKey.image, DMKey.alt, DMKey.callout, DMKey.math,
-        DMKey.htmlInline, DMKey.htmlInlineID,
+        DMKey.htmlInline, DMKey.htmlInlineID, DMKey.underline,
     ]
 
     // MARK: - 在单页之间复制：另存一份带 DropMD 属性的内容，公式、图片粘贴后不丢
@@ -391,7 +401,7 @@ extension RichTextView {
             if old[.attachment] != nil || old[DMKey.image] != nil { continue }
             var a = old
             if destKind.isMonospaced {
-                for key in [DMKey.inlineCode, DMKey.kbd, DMKey.highlight, DMKey.link, DMKey.title, DMKey.literal] { a[key] = nil }
+                for key in [DMKey.inlineCode, DMKey.kbd, DMKey.highlight, DMKey.link, DMKey.title, DMKey.literal, DMKey.underline] { a[key] = nil }
                 for key: NSAttributedString.Key in [.link, .backgroundColor, .obliqueness, .underlineStyle, .underlineColor, .strikethroughStyle, .superscript, .kern] {
                     a[key] = nil
                 }
@@ -449,6 +459,8 @@ extension RichTextView {
                 }
             }
             // 网页、文本编辑里的链接只有系统的 .link，转成单页的链接，否则保存时只剩下划线
+            // 别的 App 贴进来的下划线文字（不是链接）：记成用户的下划线，之后加了链接也保存成 <u>
+            if a[DMKey.link] == nil, a[.link] == nil, ((a[.underlineStyle] as? Int) ?? 0) != 0 { a[DMKey.underline] = true }
             if a[DMKey.link] == nil, let link = a[.link] {
                 let url = (link as? URL)?.absoluteString ?? (link as? String)
                 if let url, !url.isEmpty {

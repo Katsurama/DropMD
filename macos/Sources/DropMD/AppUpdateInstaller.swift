@@ -4,7 +4,8 @@ import Foundation
 /// 只依赖 Foundation，可单独测试（tools/test_update.sh）。
 enum AppUpdateInstaller {
     enum InstallError: Error {
-        case badPackage
+        case badPackage      // 包里没有 App，或标识、版本不对
+        case extractFailed   // 解压、复制失败（如磁盘满了）
     }
 
     /// 从 .zip 安装包解压出 .app 复制到 staged（访达里不会出现任何东西），检查是同一个 App 且版本正确。
@@ -44,7 +45,7 @@ enum AppUpdateInstaller {
         rm -rf "$app.old"
         if mv "$app" "$app.old" && mv "$new" "$app"; then
           rm -rf "$app.old"
-          if [ "$relaunch" = 1 ] && [ "$n" -le 240 ]; then open "$app"; fi
+          if [ "$relaunch" = 1 ]; then open "$app"; fi
         else
           [ -d "$app" ] || mv "$app.old" "$app"
           rm -rf "$new"
@@ -60,6 +61,6 @@ enum AppUpdateInstaller {
     }
 
     private static func run(_ path: String, _ args: [String]) throws {
-        guard Engine.runCommand(path, args) else { throw InstallError.badPackage }
+        guard Engine.runCommand(path, args) else { throw InstallError.extractFailed }
     }
 }

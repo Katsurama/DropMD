@@ -12,15 +12,16 @@ enum RichHTML {
     /// 扫描成对的 `<div align="left|center|right">` ... `</div>` 独立块，返回标签块索引与中间块继承对齐方式。
     /// 普通无 align 属性或未配对的 `<div>` 不会命中，保留原样代码卡片编辑行为。
     static func pairedAlignDivs(in blocks: [MDBlock]) -> PairedDivs {
-        var stack: [(index: Int, alignment: NSTextAlignment?)] = []
+        // 每个单独一行的 <div> 都进栈（里面套着的普通 <div class> 也要配上它自己的 </div>），只记外框那几对
+        var stack: [(index: Int, isContainer: Bool, alignment: NSTextAlignment?)] = []
         var pairs: [(open: Int, close: Int, alignment: NSTextAlignment?)] = []
         for (idx, block) in blocks.enumerated() {
             guard case .raw(let text) = block else { continue }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let open = openingContainerDiv(trimmed)
-            if open.isContainer {
-                stack.append((idx, open.alignment))
-            } else if trimmed.lowercased() == "</div>", let top = stack.popLast() {
+            if open.isDiv {
+                stack.append((idx, open.isContainer, open.alignment))
+            } else if trimmed.lowercased() == "</div>", let top = stack.popLast(), top.isContainer {
                 pairs.append((top.index, idx, top.alignment))
             }
         }
@@ -41,11 +42,11 @@ enum RichHTML {
 
     /// 整段是否为单个 `<div align="left|center|right">` 或 `<div lang="…">`（标明语言，如 README 的日文版）开标签：
     /// 这两种只是外框，单页里不显示标签本身
-    private static func openingContainerDiv(_ trimmed: String) -> (isContainer: Bool, alignment: NSTextAlignment?) {
-        guard let m = firstMatch(openDivRegex, in: trimmed), m.range.length == trimmed.utf16.count else { return (false, nil) }
+    private static func openingContainerDiv(_ trimmed: String) -> (isDiv: Bool, isContainer: Bool, alignment: NSTextAlignment?) {
+        guard let m = firstMatch(openDivRegex, in: trimmed), m.range.length == trimmed.utf16.count else { return (false, false, nil) }
         let attrs = parseAttributes(trimmed)
-        if let align = alignment(attrs["align"]) { return (true, align) }
-        return (attrs["lang"] != nil, nil)
+        if let align = alignment(attrs["align"]) { return (true, true, align) }
+        return (true, attrs["lang"] != nil, nil)
     }
 
     /// 生成零高度隐藏容器标记段落（仅保存原始 `<div ...>` / `</div>`）
@@ -98,8 +99,9 @@ enum RichHTML {
         // 3. 纯图片 / 带链接图片块（仅包含 <img>、<a><img></a>、<br>、&nbsp;）
         } else if isPureMediaBlock(trimmed) {
             allowRender = true
+            // 前后有空白（如缩进）时按块照原文写回：行内图片段落写回时会丢掉缩进
             pureInlineMedia = trimmed.range(of: #"(?i)<br\b|&nbsp;"#, options: .regularExpression) == nil
-                && !trimmed.contains("\n")
+                && !trimmed.contains("\n") && trimmed == text
         }
 
         guard allowRender else { return nil }

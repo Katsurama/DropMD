@@ -124,7 +124,9 @@ extension EditorController {
                 attrs[key] = nil
             }
             if (target.range.location < storage.length ? storage.attribute(DMKey.link, at: target.range.location, effectiveRange: nil) : nil) != nil {
-                attrs[.underlineStyle] = nil   // 链接的下划线不是文字自己的
+                // 链接的下划线不是文字自己的；用户给链接加的下划线（<u>）留着，显示和记号一致
+                attrs[.underlineStyle] = attrs[DMKey.underline] != nil ? NSUnderlineStyle.single.rawValue : nil
+                attrs[.underlineColor] = nil
             }
             if attrs[.foregroundColor] == nil { attrs[.foregroundColor] = r.typingAttributes[.foregroundColor] }   // 公式没有文字颜色
             r.replace(target.range, with: NSAttributedString(string: translated, attributes: attrs),

@@ -432,11 +432,13 @@ enum RichBridge {
             guard let path = value as? String, !remoteOnly || RemoteImages.isRemote(path) else { return }
             for i in range.location..<NSMaxRange(range) where ns.character(at: i) == 0xFFFC {
                 var a = storage.attributes(at: i, effectiveRange: nil)
+                // 已经显示出来的在线图片不再去取：被清出缓存的会重新下载，下完又挤掉别的，一直循环
+                if remoteOnly, RemoteImages.enabled, (a[.attachment] as? NSTextAttachment)?.attachmentCell is ImageAttachmentCell { continue }
                 let fresh = imageString(path: path, alt: a[DMKey.alt] as? String ?? "", title: a[DMKey.title] as? String,
                                         link: a[DMKey.link] as? String, linkTitle: a[DMKey.linkTitle] as? String,
                                         htmlWidth: a[DMKey.imageWidth] as? String, htmlHeight: a[DMKey.imageHeight] as? String, baseURL: baseURL)
                 guard let attachment = fresh.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment else { continue }
-                // 已显示的在线图片被系统清出缓存时会拿到占位框（记着下载过，不会再下）：保留原来的图片，开关关掉时才换回占位框
+                // 已显示的在线图片被系统清出缓存时会拿到占位框：保留原来的图片，开关关掉时才换回占位框
                 if attachment.attachmentCell is PlaceholderAttachmentCell, RemoteImages.enabled,
                    (a[.attachment] as? NSTextAttachment)?.attachmentCell is ImageAttachmentCell { continue }
                 a[.attachment] = attachment
@@ -847,6 +849,7 @@ enum RichBridge {
                     r.link = a[DMKey.link] as? String
                     if r.link != nil {
                         r.title = a[DMKey.title] as? String
+                        r.underline = a[DMKey.underline] != nil   // 链接本身的下划线不算
                     } else {
                         r.underline = ((a[.underlineStyle] as? Int) ?? 0) != 0
                     }
@@ -913,8 +916,7 @@ enum RichBridge {
             r.link = a[DMKey.link] as? String
             if r.link != nil {
                 r.title = a[DMKey.title] as? String
-                // 链接本身显示为带下划线，不算用户加的下划线
-                r.underline = false
+                r.underline = a[DMKey.underline] != nil   // 链接本身显示为带下划线，只算用户加的（<u>）
             }
             out.append(r)
         }

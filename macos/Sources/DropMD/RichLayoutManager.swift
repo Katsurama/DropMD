@@ -65,10 +65,13 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         // 临时属性会触发显示失效和字形生成，必须等本轮 endEditing 完全结束后再应用
         scheduleDisplayStyles(for: newCharRange, delta: delta)
         let now = hiddenRanges
-        guard now != before else { return }
+        // 改动之后的隐藏段只是整体挪了位置（在它上面打字），不算收起、展开：否则每打一个字都重排、重新上色到那里
+        let oldEnd = NSMaxRange(newCharRange) - delta
+        let shifted = before.map { $0.location >= oldEnd ? NSRange(location: $0.location + delta, length: $0.length) : $0 }
+        guard now != shifted else { return }
         // 收起、展开，或折叠块被编辑：前后两次隐藏的内容都重新排版
         let all = NSRange(location: 0, length: textStorage.length)
-        for r in before + now {
+        for r in shifted + now {
             let c = NSIntersectionRange(r, all)
             if c.length > 0 {
                 invalidateGlyphs(forCharacterRange: c, changeInLength: 0, actualCharacterRange: nil)
@@ -310,10 +313,14 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         let chars = characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         guard chars.length > 0 else { return false }
         guard hiddenRanges.contains(where: { NSIntersectionRange($0, chars) == chars }) else {
-            // 冬青黑体（日语）比 MiSans 矮一截，同样的行距看着挤：按字号补高 1/4，上下各一半，和中文一样高
-            guard let font = textStorage?.attribute(.font, at: chars.location, effectiveRange: nil) as? NSFont,
-                  font.familyName == "Hiragino Sans" else { return false }
-            let extra = (font.pointSize / 4).rounded()
+            // 冬青黑体（日语）比 MiSans 矮一截，同样的行距看着挤：按这一行里冬青黑体最大的字号补高 1/4，上下各一半，和中文一样高。
+            // 看整行而不是第一个字：以行内代码、图片开头的行也要补，否则同一段里各行高低不一
+            var size: CGFloat = 0
+            textStorage?.enumerateAttribute(.font, in: chars) { value, _, _ in
+                if let font = value as? NSFont, isHiragino(font) { size = max(size, font.pointSize) }
+            }
+            guard size > 0 else { return false }
+            let extra = (size / 4).rounded()
             lineFragmentRect.pointee.size.height += extra
             lineFragmentUsedRect.pointee.size.height += extra
             baselineOffset.pointee += extra / 2
@@ -323,6 +330,15 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         lineFragmentUsedRect.pointee.size.height = 0
         baselineOffset.pointee = 0
         return true
+    }
+
+    /// 是不是冬青黑体：每行排版都要问，字体名记下来，不每次都向系统要
+    private var hiraginoFonts: [NSFont: Bool] = [:]
+    private func isHiragino(_ font: NSFont) -> Bool {
+        if let known = hiraginoFonts[font] { return known }
+        let yes = font.familyName == "Hiragino Sans"
+        hiraginoFonts[font] = yes
+        return yes
     }
 
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {

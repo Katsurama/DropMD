@@ -136,6 +136,8 @@ def convert_pdf(src: Path, dst: Path, on_page=None) -> str:
             if on_page:
                 on_page(i + 1, len(pdf))
             page = pdf[i]
+            if page.get_width() <= 0 or page.get_height() <= 0:
+                continue   # 坏掉的空页面：跳过，别让整份失败
             image = page.render(scale=min(150 / 72, _MAX_WIDTH / page.get_width())).to_pil().convert("RGB")
             text, full = _read_page(image)
             pages.append(clean(text))

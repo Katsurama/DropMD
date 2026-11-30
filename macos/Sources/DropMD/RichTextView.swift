@@ -8,7 +8,7 @@ enum RichTrait {
         switch self {
         case .bold: return RichStyle.isBold(a[.font] as? NSFont)
         case .italic: return ((a[.obliqueness] as? Double) ?? 0) != 0
-        case .underline: return a[DMKey.link] == nil && ((a[.underlineStyle] as? Int) ?? 0) != 0
+        case .underline: return a[DMKey.underline] != nil || (a[DMKey.link] == nil && ((a[.underlineStyle] as? Int) ?? 0) != 0)
         case .strike: return ((a[.strikethroughStyle] as? Int) ?? 0) != 0
         case .highlight: return a[DMKey.highlight] != nil
         case .sup: return ((a[.superscript] as? Int) ?? 0) > 0
@@ -26,7 +26,9 @@ enum RichTrait {
         case .italic:
             a[.obliqueness] = on ? RichStyle.italicObliqueness : nil
         case .underline:
-            a[.underlineStyle] = on ? NSUnderlineStyle.single.rawValue : nil
+            a[DMKey.underline] = on ? true : nil
+            // 链接本身就画下划线：去掉用户的下划线时链接的下划线留着
+            a[.underlineStyle] = on || a[DMKey.link] != nil ? NSUnderlineStyle.single.rawValue : nil
         case .strike:
             a[.strikethroughStyle] = on ? NSUnderlineStyle.single.rawValue : nil
         case .sup, .sub:
@@ -454,6 +456,8 @@ final class RichTextView: NSTextView {
         func apply(_ a: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
             var a = a
             if let url {
+                // 原来就有下划线的文字（不是链接）加上链接：下划线是用户的，保存成 <u>
+                if a[DMKey.link] == nil, ((a[.underlineStyle] as? Int) ?? 0) != 0 { a[DMKey.underline] = true }
                 a[DMKey.link] = url
                 a[DMKey.title] = nil
                 a[.link] = URL(string: url)
@@ -465,7 +469,7 @@ final class RichTextView: NSTextView {
                 a[DMKey.title] = nil
                 a[.link] = nil
                 a[.foregroundColor] = a[DMKey.inlineCode] != nil ? RichStyle.inlineCodeColor : RichStyle.textColor(for: RichBridge.kind(of: a))
-                a[.underlineStyle] = nil
+                a[.underlineStyle] = a[DMKey.underline] != nil ? NSUnderlineStyle.single.rawValue : nil   // 用户加的下划线留着
                 a[.underlineColor] = nil
             }
             return a
@@ -943,6 +947,16 @@ final class RichTextView: NSTextView {
     /// 光标或选区进入收起的内容（方向键、查找、撤销等）时展开，避免在看不见的地方编辑
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         rawNewlineAt = nil   // 光标离开刚开出的空行（或在上面打了字）就不再算“刚开出的”
+        var ranges = ranges
+        // 光标落在看不见的外框标签上（<div lang>、<div align> 在文档开头时，打开文档就在这里）：挪到后面第一个看得见的字，
+        // 否则打字会被拦下
+        if !stillSelecting, ranges.count == 1, ranges[0].rangeValue.length == 0, let storage = textStorage {
+            var loc = ranges[0].rangeValue.location
+            while loc < storage.length, storage.attribute(DMKey.htmlHidden, at: loc, effectiveRange: nil) != nil {
+                loc = NSMaxRange(paragraphRange(at: loc))
+            }
+            if loc != ranges[0].rangeValue.location { ranges = [NSValue(range: NSRange(location: loc, length: 0))] }
+        }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         guard !stillSelecting, let lm = layoutManager as? RichLayoutManager else { return }
         let hidden = lm.collapsedRanges()
@@ -1098,6 +1112,9 @@ final class RichTextView: NSTextView {
             let p = ns.paragraphRange(for: NSRange(location: loc, length: 0))
             loc = NSMaxRange(p)
             guard p.length > 0, storage.attribute(DMKey.htmlRaw, at: p.location, effectiveRange: nil) != nil else { continue }
+            // 只删一个看不见的外框标签（在它下一行开头按退格）：看不出删了什么，保存后另一半标签落单
+            if storage.attribute(DMKey.htmlHidden, at: p.location, effectiveRange: nil) != nil,
+               range.length > 0, NSEqualRanges(NSUnionRange(range, p), p) { return true }
             let hasNewline = ns.character(at: NSMaxRange(p) - 1) == 0x0A
             let content = NSRange(location: p.location, length: p.length - (hasNewline ? 1 : 0))
             if htmlBlockHit(ns, block: p, content: content, hasNewline: hasNewline, range, replacement) { return true }

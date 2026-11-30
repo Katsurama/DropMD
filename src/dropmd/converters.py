@@ -190,6 +190,11 @@ def fill_empty_table_headers(text: str) -> str:
     return _EMPTY_HEADER.sub(r"\3\n\2", text)
 
 
+# data:image/<类型> 只认常见的图片格式：类型来自被转换的文件，直接当扩展名会写出 .command、.html 这类文件
+_IMAGE_EXT = {"png": "png", "jpeg": "jpg", "jpg": "jpg", "gif": "gif", "webp": "webp", "bmp": "bmp",
+              "tiff": "tif", "svg+xml": "svg", "heic": "heic", "avif": "avif", "x-icon": "ico"}
+
+
 def _save_images(text: str, media: Path) -> str:
     """在暂存区导出 data URI 图片，并生成提交后的相对链接。"""
     count = 0
@@ -197,11 +202,14 @@ def _save_images(text: str, media: Path) -> str:
     def save(m: re.Match) -> str:
         nonlocal count
         alt, kind, data = m.groups()
+        ext = _IMAGE_EXT.get(kind.lower())
         try:
             raw = base64.b64decode(data, validate=True)
         except ValueError:
-            return tr(f"<!-- 图片{('：' + alt) if alt else ''}无法读取 -->", f"<!-- Image{(': ' + alt) if alt else ''} can't be read -->", f"<!-- 圖片{('：' + alt) if alt else ''}無法讀取 -->")
-        ext = {"jpeg": "jpg", "svg+xml": "svg"}.get(kind.lower(), kind.lower())
+            raw = b""
+        if not raw or ext is None:
+            note = re.sub(r"-{2,}", lambda m: " ".join(m.group(0)), alt)   # 说明里的 -->、---> 会提前结束注释
+            return tr(f"<!-- 图片{('：' + note) if note else ''}无法读取 -->", f"<!-- Image{(': ' + note) if note else ''} can't be read -->", f"<!-- 圖片{('：' + note) if note else ''}無法讀取 -->")
         count += 1
         name = f"image{count}.{ext}"
         media.mkdir(exist_ok=True)

@@ -279,6 +279,7 @@
 "无法读取版本信息。" = "Can't read the version information.";
 "DropMD 所在的位置不能写入，无法自动替换。" = "DropMD's location can't be written to, so it can't be replaced automatically.";
 "安装包里的版本或标识与预期不符，无法自动替换。" = "The version or identifier in the download doesn't match, so it can't be replaced automatically.";
+"安装包解压失败，无法自动替换。" = "The update package couldn't be extracted, so it can't be replaced automatically.";
 "无法自动替换：%@" = "Can't replace automatically: %@";
 "新版本文件不见了，请重新下载。" = "The new version's file is missing. Please download it again.";
 "无法启动更新：%@" = "Can't start the update: %@";

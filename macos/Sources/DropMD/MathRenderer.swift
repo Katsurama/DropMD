@@ -116,6 +116,8 @@ final class MathRenderer: NSObject, WKNavigationDelegate {
             callbacks.forEach { $0(nil) }
             waiting.removeValue(forKey: key)
         }
+        // 页面还没加载出来就被结束：reload() 什么都不做，等着的导出会一直等；按加载失败处理，下次需要时重新加载
+        guard webView.url != nil else { finishLoading(false); return }
         webView.reload()
     }
 

@@ -46,6 +46,15 @@ class ConversionTransactions(unittest.TestCase):
     def assert_no_stage(self):
         self.assertEqual(list(self.root.glob(".dropmd-*")), [])
 
+    def test_unknown_or_empty_data_uri_images_are_not_written(self):
+        text = ("![a](data:image/command;base64,aGk=) ![b](data:image/png;base64,) "
+                "![c-->d](data:image/png;base64,!!!) ![f--->g](data:image/png;base64,) ![e](data:image/jpeg;base64,aGk=)")
+        out = conv._save_images(text, self.root / "media")
+        self.assertEqual(sorted(p.name for p in (self.root / "media").iterdir()), ["image1.jpg"])
+        self.assertIn("](media/image1.jpg)", out)
+        self.assertNotIn("-->d", out)
+        self.assertNotIn("-->g", out)
+
     def test_part_file_directory_and_symlink_are_not_temporary(self):
         self.part.write_text("keep file")
         self.run_markitdown()

@@ -116,7 +116,7 @@ private struct InlineParser {
                 if let close = closingBackticks(n, from: i + n, hi) {
                     flush()
                     var code = String(c[(i + n)..<close])
-                    if code.count > 2, code.first == " ", code.last == " " {
+                    if code.count > 2, code.first == " ", code.last == " ", !code.allSatisfy({ $0 == " " }) {
                         code = String(code.dropFirst().dropLast())
                     }
                     out.append(MDRun(text: code, code: true, link: st.link, title: st.title))

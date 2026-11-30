@@ -22,6 +22,7 @@ enum DMKey {
     static let listCode = NSAttributedString.Key("dm.listcode")  // Bool：代码块属于上面的列表项（保存时缩进到项目下面）；true 表示前后有空行
     static let codeBlock = NSAttributedString.Key("dm.codeblock") // String：每个代码块不同，相邻的代码块才分得开
     static let keepEmpty = NSAttributedString.Key("dm.keepEmpty")  // Bool：原文写了 &nbsp; 的空段落（文末也要保存）
+    static let underline = NSAttributedString.Key("dm.underline")  // Bool：用户加的下划线（链接本身也画下划线，保存时靠它区分 <u>）
     static let codeGap = NSAttributedString.Key("dm.codegap")  // Bool：相邻代码块之间显示的空行，不保存
     static let math = NSAttributedString.Key("dm.math")          // String：公式（显示为图片）的原文，如 $E=mc^2$、$$…$$
     static let link = NSAttributedString.Key("dm.link")          // String：链接地址
@@ -518,7 +519,10 @@ enum RichStyle {
         }
         a[.font] = font
         if r.italic { a[.obliqueness] = italicObliqueness }
-        if r.underline { a[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        if r.underline {
+            a[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            a[DMKey.underline] = true
+        }
         if r.strike { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if r.highlight {
             a[DMKey.highlight] = true

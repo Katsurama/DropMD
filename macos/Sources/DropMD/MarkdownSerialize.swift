@@ -75,7 +75,13 @@ extension MarkdownCodec {
         } else if !out.isEmpty {
             out += "\n"
         }
-        if base.contains("\r\n") { out = out.replacingOccurrences(of: "\n", with: "\r\n") }
+        // 换行照原文多数行的写法：只有一两行是 CRLF（如粘贴进来的）时不把整篇改成 CRLF
+        var lf = 0, crlf = 0, previous: UInt8 = 0
+        for byte in base.utf8 {
+            if byte == 10 { lf += 1; if previous == 13 { crlf += 1 } }
+            previous = byte
+        }
+        if crlf * 2 > lf { out = out.replacingOccurrences(of: "\n", with: "\r\n") }
         return base.hasPrefix("\u{FEFF}") ? "\u{FEFF}" + out : out
     }
 
@@ -243,7 +249,12 @@ extension MarkdownCodec {
             let body = keepingBreaks(inline(line.runs))
             return body.isEmpty ? "&nbsp;" : body   // 空段落用 &nbsp; 保留
         case .heading(let level):
-            let body = oneLine(inline(line.runs, heading: true))
+            var body = oneLine(inline(line.runs, heading: true))
+            // 结尾是“空格 + #”：读的时候会当成标题的结束符号去掉，前面加 \ 保留（# C \#）
+            if let r = body.range(of: #"(?:^|[ \t])#+[ \t]*$"#, options: .regularExpression),
+               let hash = body[r].firstIndex(of: "#") {
+                body.insert("\\", at: hash)
+            }
             return String(repeating: "#", count: min(max(level, 1), 6)) + (body.isEmpty ? "" : " " + body)
         case .quote:
             let body = oneLine(inline(line.runs))
@@ -567,7 +578,9 @@ extension MarkdownCodec {
 
     private static func codeSpan(_ text: String) -> String {
         let fence = String(repeating: "`", count: longestRun(of: "`", in: text) + 1)
-        let pad = text.hasPrefix("`") || text.hasSuffix("`") ? " " : ""
+        // 两头是反引号、或两头都是空格（读的时候会各去掉一个）：各补一个空格（CommonMark）
+        let spaced = text.hasPrefix(" ") && text.hasSuffix(" ") && !text.allSatisfy { $0 == " " }
+        let pad = text.hasPrefix("`") || text.hasSuffix("`") || spaced ? " " : ""
         return fence + pad + text + pad + fence
     }
 }

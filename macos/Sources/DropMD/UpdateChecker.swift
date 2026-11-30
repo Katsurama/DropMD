@@ -298,20 +298,28 @@ final class UpdateChecker: ObservableObject {
                         replaceScheduledAt = nil
                         state = .readyToRestart
                         return
+                    } catch AppUpdateInstaller.InstallError.badPackage {
+                        // 安装包里的标识或版本不对：不是这个 App 的正确版本，不交给用户安装
+                        try? FileManager.default.removeItem(at: file)
+                        state = .failed(String(localized: "安装包里的版本或标识与预期不符，无法自动替换。"))
+                        return
                     } catch {
-                        // 自动准备失败时退回手动安装，并告诉用户原因
+                        // 其他原因（如磁盘满了、解压失败）自动准备失败时退回手动安装，并告诉用户原因
                         reason = error is AppUpdateInstaller.InstallError
-                            ? String(localized: "安装包里的版本或标识与预期不符，无法自动替换。")
+                            ? String(localized: "安装包解压失败，无法自动替换。")
                             : String(localized: "无法自动替换：\(error.localizedDescription)")
                     }
                 }
                 let target = try moveToDownloads(file, name: package.name)
                 state = .downloaded(target, reason)
                 NSWorkspace.shared.open(target)
-            } catch is CancellationError {
-                state = .available
             } catch {
-                state = .failed(Self.describe(error))
+                // 取消下载时系统抛的是 URLError.cancelled，不是 CancellationError
+                if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    state = .available
+                } else {
+                    state = .failed(Self.describe(error))
+                }
             }
         }
     }
