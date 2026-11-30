@@ -414,19 +414,27 @@ enum SiriAIManager {
         return stripped.components(separatedBy: .newlines)
             .map { line -> String in
                 var s = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                // 行首引号后面紧跟列表标记（"- 正文）：引号是模型加的，去掉；正文自己的引号不动
-                if let r = s.range(of: #"^["“]\s*(?=(?:[-*•]|\d+[.)])\s)"#, options: .regularExpression) {
-                    s.removeSubrange(r)
-                }
-                // 循环剥离重复的列表标记（如 "- - 正文" 或 "* • 正文"）
+                var openedQuote = false   // 去掉了模型加的开头引号：末尾和它配对的引号也要去掉
+                // 循环剥离列表标记，以及模型加在每条外面的引号（如 "- - 正文"、"* • 正文"、- "- 正文。"）
                 while true {
                     if s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") {
                         s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces)
                     } else if let r = s.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) {
                         s = String(s[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+                    } else if let r = s.range(of: #"^["“＂]\s*(?=(?:[-*•]|\d+[.)])\s)"#, options: .regularExpression) {
+                        s.removeSubrange(r)   // 引号后面紧跟列表标记：引号是模型加的
+                        openedQuote = true
                     } else {
                         break
                     }
+                }
+                // 整条被一对引号包着、中间没有别的引号："正文。" → 正文。正文自己带的引号（"DropMD" 是…）不动
+                let quotes = "\"“”＂"
+                if openedQuote, let last = s.last, quotes.contains(last), !s.dropLast().contains(where: { quotes.contains($0) }) {
+                    s = String(s.dropLast()).trimmingCharacters(in: .whitespaces)
+                } else if s.count >= 2, let first = s.first, let last = s.last, "\"“＂".contains(first), "\"”＂".contains(last),
+                          !s.dropFirst().dropLast().contains(where: { quotes.contains($0) }) {
+                    s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
                 }
                 return stripMarkupForDisplay(s)
             }

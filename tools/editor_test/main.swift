@@ -2392,6 +2392,9 @@ MainActor.assumeIsolated {
               "きのとやの焼き菓子|天気は曇り")
         check("摘要解析：行首引号加列表标记",
               SiriAIManager.parseSummaryBullets(from: "“- 甲\n- 乙").joined(separator: "|"), "甲|乙")
+        check("摘要解析：每条外面再包一层引号",
+              SiriAIManager.parseSummaryBullets(from: "- \"- 天気は曇り。\"\n- \"- 鹿と衝突。\"\n* ＂ヒグマ＂").joined(separator: "|"),
+              "天気は曇り。|鹿と衝突。|ヒグマ")
         check("摘要解析：正文自己的引号不动",
               SiriAIManager.parseSummaryBullets(from: "- \"DropMD\" 是编辑器\n- 「設定」で選ぶ").joined(separator: "|"),
               "\"DropMD\" 是编辑器|「設定」で選ぶ")
