@@ -657,6 +657,23 @@ MainActor.assumeIsolated {
         board.releaseGlobally()
         check("复制粘贴公式", md(tv), "甲 $x^2$ 乙甲 $x^2$\n")
     }
+    // 复制时只带上半对外框标签：贴进去后外框照旧成对，保存后打开不冒出原文卡片
+    do {
+        let src = "<div lang=\"ja\">\n\n一\n\n二\n\n</div>\n\n三\n"
+        let tv = makeView(src); let ns = tv.string as NSString
+        let board = NSPasteboard(name: NSPasteboard.Name("DropMDTest5-\(ProcessInfo.processInfo.processIdentifier)"))
+        let two = ns.range(of: "二").location
+        tv.setSelectedRange(NSRange(location: two, length: NSMaxRange(ns.range(of: "三")) - two))
+        board.clearContents()
+        _ = tv.writeSelection(to: board, types: tv.writablePasteboardTypes)
+        tv.setSelectedRange(NSRange(location: ns.range(of: "一").location, length: 0))
+        _ = tv.readSelection(from: board)
+        board.releaseGlobally()
+        let saved = MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src)
+        check("粘贴半对外框标签：标签仍是一对", "\(saved.components(separatedBy: "<div").count - 1) \(saved.components(separatedBy: "</div>").count - 1)", "1 1")
+        let reopened = makeView(saved)
+        check("粘贴半对外框标签：重新打开不显示标签", "\(reopened.string.contains("div"))", "false")
+    }
     // 复制粘贴行内 HTML（&nbsp;、<a href>）：副本保存时不被当成重复丢掉
     do {
         let tv = makeView("A&nbsp;B <a href=\"https://x.com\">Hi</a>\n")

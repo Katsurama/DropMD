@@ -300,6 +300,7 @@ extension RichTextView {
             // 贴到折叠块外：只保留剪贴板里自带完整折叠块（有标题行）的内容，游离的折叠块标记和缩进全部去掉
             Self.stripOrphanDetails(pasted)
         }
+        Self.stripOrphanContainerTags(pasted)
         // 引用、原样内容的块编号是复制来源那里的：每段换一个新编号（复制来的两段仍是两段，也不和文中别的块重号）；
         // 只有一段、贴进同一种块的中间时，用目标那一块的编号，不把它切开
         let all = NSRange(location: 0, length: pasted.length)
@@ -340,6 +341,24 @@ extension RichTextView {
     }
 
     /// 贴到折叠块外时，去掉没有对应折叠块标题的游离折叠标记与缩进（保留各自原有的段落样式）
+    /// 复制时只带上了一对看不见的外框标签（<div align>、<div lang>）中的一半：贴进去会和文中别的标签错配，
+    /// 保存后重新打开变成原文卡片。只留成对的，落单的整段去掉
+    static func stripOrphanContainerTags(_ s: NSMutableAttributedString) {
+        let ns = s.string as NSString
+        var stack: [NSRange] = [], orphans: [NSRange] = []
+        var loc = 0
+        while loc < ns.length {
+            let para = ns.paragraphRange(for: NSRange(location: loc, length: 0))
+            loc = NSMaxRange(para)
+            guard s.attribute(DMKey.htmlHidden, at: para.location, effectiveRange: nil) != nil else { continue }
+            let raw = (s.attribute(DMKey.htmlRaw, at: para.location, effectiveRange: nil) as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !raw.hasPrefix("</") { stack.append(para) }
+            else if stack.popLast() == nil { orphans.append(para) }
+        }
+        for r in (orphans + stack).sorted(by: { $0.location > $1.location }) { s.deleteCharacters(in: r) }
+    }
+
     private static func stripOrphanDetails(_ s: NSMutableAttributedString) {
         let ns = s.string as NSString
         var loc = 0
