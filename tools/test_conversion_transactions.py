@@ -54,6 +54,8 @@ class ConversionTransactions(unittest.TestCase):
         self.assertIn("](media/image1.jpg)", out)
         self.assertNotIn("-->d", out)
         self.assertNotIn("-->g", out)
+        multi = conv._save_images("![line1\n\nline2](data:image/png;base64,)", self.root / "media")
+        self.assertNotIn("\n", multi)
 
     def test_part_file_directory_and_symlink_are_not_temporary(self):
         self.part.write_text("keep file")

@@ -128,7 +128,8 @@ extension EditorController {
                 attrs[.underlineStyle] = attrs[DMKey.underline] != nil ? NSUnderlineStyle.single.rawValue : nil
                 attrs[.underlineColor] = nil
             }
-            if attrs[.foregroundColor] == nil { attrs[.foregroundColor] = r.typingAttributes[.foregroundColor] }   // 公式没有文字颜色
+            // 译文是普通文字：不留链接、脚注的蓝色（公式没有文字颜色，也按正文配）
+            attrs[.foregroundColor] = RichStyle.textColor(for: RichBridge.kind(of: attrs))
             r.replace(target.range, with: NSAttributedString(string: translated, attributes: attrs),
                       caret: target.range.location + (translated as NSString).length)
             r.refreshTypingAttributes()

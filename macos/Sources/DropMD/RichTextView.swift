@@ -952,6 +952,15 @@ final class RichTextView: NSTextView {
         // 否则打字会被拦下
         if !stillSelecting, ranges.count == 1, ranges[0].rangeValue.length == 0, let storage = textStorage {
             var loc = ranges[0].rangeValue.location
+            // 往回走（左方向键、往上）：挪到前面那段的末尾，不然又被推回原处，过不去
+            let old = selectedRange()
+            if loc < old.location {
+                while loc < storage.length, storage.attribute(DMKey.htmlHidden, at: loc, effectiveRange: nil) != nil {
+                    let start = paragraphRange(at: loc).location
+                    guard start > 0 else { break }   // 文档开头就是标签：前面没有字，往后挪
+                    loc = start - 1
+                }
+            }
             while loc < storage.length, storage.attribute(DMKey.htmlHidden, at: loc, effectiveRange: nil) != nil {
                 loc = NSMaxRange(paragraphRange(at: loc))
             }
@@ -1021,7 +1030,7 @@ final class RichTextView: NSTextView {
     /// 展示型 HTML 块保存时写回原来的 HTML，块里打的字会丢：不接受落在块里的修改，也不让旁边的段落并进块里。
     /// 整块删除、在块前后按回车另起一段、删掉块旁边的空段落照常可以；撤销、重做不拦
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        if blocksHTMLEdit([affectedCharRange], [replacementString ?? ""]) { return false }
+        if blocksHTMLEdit([affectedCharRange], [replacementString ?? ""], attributesOnly: replacementString == nil) { return false }
         // replacementString 为 nil 是只改格式（如设为列表），不算改字
         if let replacementString, prepareTextEdit([affectedCharRange], [replacementString]) { NSSound.beep(); return false }
         return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
@@ -1030,7 +1039,7 @@ final class RichTextView: NSTextView {
     // 全部替换、写作工具、拼写更正等一次改多处时走这里
     override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
         let strings = replacementStrings ?? Array(repeating: "", count: affectedRanges.count)
-        if blocksHTMLEdit(affectedRanges.map(\.rangeValue), strings) { return false }
+        if blocksHTMLEdit(affectedRanges.map(\.rangeValue), strings, attributesOnly: replacementStrings == nil) { return false }
         if let replacementStrings, prepareTextEdit(affectedRanges.map(\.rangeValue), replacementStrings) { NSSound.beep(); return false }
         return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
     }
@@ -1094,18 +1103,35 @@ final class RichTextView: NSTextView {
         }
     }
 
-    private func blocksHTMLEdit(_ ranges: [NSRange], _ strings: [String]) -> Bool {
+    private func blocksHTMLEdit(_ ranges: [NSRange], _ strings: [String], attributesOnly: Bool) -> Bool {
         guard !(undoManager?.isUndoing ?? false), !(undoManager?.isRedoing ?? false) else { return false }
-        for (i, r) in ranges.enumerated() where Self.editsInsideHTMLBlock(textStorage, r, i < strings.count ? strings[i] : "") {
+        for (i, r) in ranges.enumerated() where Self.editsInsideHTMLBlock(textStorage, r, i < strings.count ? strings[i] : "", attributesOnly: attributesOnly) {
             NSSound.beep()
             return true
         }
         return false
     }
 
-    static func editsInsideHTMLBlock(_ storage: NSAttributedString?, _ range: NSRange, _ replacement: String) -> Bool {
+    /// attributesOnly：只改格式（加粗、链接等），不删字，盖住半对外框标签也可以
+    static func editsInsideHTMLBlock(_ storage: NSAttributedString?, _ range: NSRange, _ replacement: String,
+                                     attributesOnly: Bool = false) -> Bool {
         guard let storage, storage.length > 0 else { return false }
         let ns = storage.string as NSString
+        // 选区只盖住一对看不见的外框标签中的一半：删掉后另一半落单，重新打开时变成原文卡片
+        if !attributesOnly, range.length > 0, NSMaxRange(range) <= ns.length {
+            var open = 0, orphan = false, loc = range.location
+            while loc < NSMaxRange(range) {
+                let p = ns.paragraphRange(for: NSRange(location: loc, length: 0))
+                loc = NSMaxRange(p)
+                guard p.location >= range.location, NSMaxRange(p) <= NSMaxRange(range),
+                      storage.attribute(DMKey.htmlHidden, at: p.location, effectiveRange: nil) != nil else { continue }
+                let raw = storage.attribute(DMKey.htmlRaw, at: p.location, effectiveRange: nil) as? String ?? ""
+                if raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("</") {
+                    if open > 0 { open -= 1 } else { orphan = true }
+                } else { open += 1 }
+            }
+            if orphan || open > 0 { return true }
+        }
         let endProbe = min(ns.length, NSMaxRange(range) + 1)
         var loc = ns.paragraphRange(for: NSRange(location: min(max(0, range.location - 1), ns.length - 1), length: 0)).location
         while loc < endProbe {

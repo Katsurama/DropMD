@@ -16,7 +16,10 @@ enum AppUpdateInstaller {
         defer { try? fm.removeItem(at: work) }
         try? fm.removeItem(at: staged)
         try run("/usr/bin/ditto", ["-x", "-k", package.path, work.path])
-        try copyApp(from: work, to: staged)
+        do { try copyApp(from: work, to: staged) } catch {
+            try? fm.removeItem(at: staged)   // 复制到一半失败（如磁盘满）：不留下半个 App
+            throw error
+        }
         let info = NSDictionary(contentsOf: staged.appendingPathComponent("Contents/Info.plist"))
         let id = info?["CFBundleIdentifier"] as? String
         let v = info?["CFBundleShortVersionString"] as? String

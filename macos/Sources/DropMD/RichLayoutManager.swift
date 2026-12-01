@@ -315,9 +315,10 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         guard hiddenRanges.contains(where: { NSIntersectionRange($0, chars) == chars }) else {
             // 行高统一：不管什么语言、什么字体，一行文字都按这一行里最大字号的 1.375 倍高（正文 16 号 = 22，加行距 6 共 28，
             // 和 MiSans 一样）。冬青黑体、韩文字体自身矮一截，不补的话换个语言行距就不一样。不够才补，上下各一半；
-            // 代码块不补；行里有图片、公式等本来就更高的内容不缩
+            // 代码块、原文卡片（YAML、HTML）不补；行里有图片、公式等本来就更高的内容不缩
             guard let storage = textStorage,
-                  storage.attribute(DMKey.code, at: chars.location, effectiveRange: nil) == nil else { return false }
+                  storage.attribute(DMKey.code, at: chars.location, effectiveRange: nil) == nil,
+                  !isCodeParagraph(at: chars.location, in: storage) else { return false }
             var size: CGFloat = 0
             storage.enumerateAttribute(.font, in: chars) { value, _, _ in
                 if let font = value as? NSFont { size = max(size, font.pointSize) }
@@ -335,6 +336,26 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         lineFragmentUsedRect.pointee.size.height = 0
         baselineOffset.pointee = 0
         return true
+    }
+
+    /// 文末空行（光标在最后一个换行后面）也按字号的 1.375 倍高，和上面的行高一致：冬青黑体、韩文字体自身高矮不同
+    override func setExtraLineFragmentRect(_ fragmentRect: NSRect, usedRect: NSRect, textContainer container: NSTextContainer) {
+        var rect = fragmentRect, used = usedRect
+        // 光标在文末空行上时它的样式就是输入样式，否则看最后一个字（光标在标题里时，文末空行不该按标题的高度）
+        let atEnd = container.textView.map { $0.selectedRange() == NSRange(location: textStorage?.length ?? 0, length: 0) } ?? true
+        let attrs = !atEnd && (textStorage?.length ?? 0) > 0
+            ? textStorage?.attributes(at: textStorage!.length - 1, effectiveRange: nil)
+            : container.textView?.typingAttributes
+        if fragmentRect.height > 0, let attrs, let font = attrs[.font] as? NSFont, attrs[DMKey.code] == nil {
+            switch RichBridge.kind(of: attrs) {
+            case .code, .raw: break
+            default:
+                let height = (font.pointSize * 1.375).rounded()
+                rect.size.height = height
+                used.size.height = height
+            }
+        }
+        super.setExtraLineFragmentRect(rect, usedRect: used, textContainer: container)
     }
 
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {

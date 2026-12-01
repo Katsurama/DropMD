@@ -419,6 +419,12 @@ enum SiriAIManager {
         #endif
     }
 
+    /// 引号成对：直引号、全角直引号各是偶数个，弯引号左右一样多
+    private static func quotesBalanced(_ t: Substring) -> Bool {
+        t.filter { $0 == "\"" }.count % 2 == 0 && t.filter { $0 == "＂" }.count % 2 == 0
+            && t.filter { $0 == "“" }.count == t.filter { $0 == "”" }.count
+    }
+
     static func parseSummaryBullets(from raw: String) -> [String] {
         var stripped = stripOuterMarkdownFence(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         // 模型有时把整个列表放在一对引号里返回："- 甲\n- 乙"。只认引号后面紧跟列表标记、中间再没有别的引号的，
@@ -427,7 +433,10 @@ enum SiriAIManager {
         if stripped.count >= 2, let first = stripped.first, let last = stripped.last,
            "\"“＂".contains(first), "\"”＂".contains(last),
            stripped.dropFirst().trimmingCharacters(in: .whitespaces).range(of: #"^(?:[-*•]|\d+[.)])\s"#, options: .regularExpression) != nil,
-           !stripped.dropFirst().dropLast().contains(where: { quoteMarks.contains($0) }) {
+           !stripped.dropFirst().dropLast().contains(where: { quoteMarks.contains($0) })
+            // 条目里自己带引号（"- "DropMD" 是编辑器\n- 支持"）：第一行去掉开头引号、最后一行去掉末尾引号后都成对，才是包着整个列表的
+            || { let lines = stripped.split(whereSeparator: \.isNewline)
+                 return lines.count >= 2 && quotesBalanced(lines[0].dropFirst()) && quotesBalanced(lines[lines.count - 1].dropLast()) }() {
             stripped = String(stripped.dropFirst().dropLast())
         }
         return stripped.components(separatedBy: .newlines)
@@ -450,11 +459,7 @@ enum SiriAIManager {
                 // 整条被一对引号包着、中间没有别的引号："正文。" → 正文。正文自己带的引号（"DropMD" 是…）不动
                 let quotes = "\"“”＂"
                 // 去掉了开头引号：末尾的引号去掉后剩下的引号还成对，才是和开头配对的那个（"- "DropMD" 是编辑器"）
-                func balanced(_ t: Substring) -> Bool {
-                    t.filter { $0 == "\"" }.count % 2 == 0 && t.filter { $0 == "＂" }.count % 2 == 0
-                        && t.filter { $0 == "“" }.count == t.filter { $0 == "”" }.count
-                }
-                if openedQuote, let last = s.last, quotes.contains(last), balanced(s.dropLast()) {
+                if openedQuote, let last = s.last, quotes.contains(last), quotesBalanced(s.dropLast()) {
                     s = String(s.dropLast()).trimmingCharacters(in: .whitespaces)
                 } else if s.count >= 2, let first = s.first, let last = s.last, "\"“＂".contains(first), "\"”＂".contains(last),
                           !s.dropFirst().dropLast().contains(where: { quotes.contains($0) }) {

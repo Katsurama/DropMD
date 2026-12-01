@@ -2403,6 +2403,13 @@ MainActor.assumeIsolated {
         check("摘要解析：正文自己的引号不动",
               SiriAIManager.parseSummaryBullets(from: "- \"DropMD\" 是编辑器\n- 「設定」で選ぶ").joined(separator: "|"),
               "\"DropMD\" 是编辑器|「設定」で選ぶ")
+        check("摘要解析：整个列表被引号包着、条目里自己带引号",
+              SiriAIManager.parseSummaryBullets(from: "\"- \"DropMD\" 是编辑器\n- 支持 Markdown\"").joined(separator: "|"),
+              "\"DropMD\" 是编辑器|支持 Markdown")
+        check("摘要解析：整个列表被引号包着、Windows 换行",
+              SiriAIManager.parseSummaryBullets(from: "\"- \"DropMD\" 是编辑器\r\n- 支持\"").joined(separator: "|"), "\"DropMD\" 是编辑器|支持")
+        check("摘要解析：每条各包一层引号",
+              SiriAIManager.parseSummaryBullets(from: "\"- 甲\"\n\"- 乙\"").joined(separator: "|"), "甲|乙")
 
         // 保格式整篇翻译：只翻自然语言，代码、公式、YAML、链接地址、图片路径完全保留
         let transSrc = """
@@ -3064,6 +3071,8 @@ do {
             let v = makeView(text)
             let fixer = LanguageFontFixer(); fixer.language = lang
             fixer.apply(to: v.textStorage!)
+            // 和真 App 一样：打开文档后输入属性取最后一个字（字体已按语言换过）
+            v.typingAttributes = v.textStorage!.attributes(at: v.textStorage!.length - 1, effectiveRange: nil)
             v.layoutManager!.ensureLayout(for: v.textContainer!)
             return (extra ? v.layoutManager!.extraLineFragmentRect.height : v.layoutManager!.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).height).rounded()
         }
@@ -3071,6 +3080,40 @@ do {
         check("E4 英文和中文行高一样", "\(lineHeight("English text here\n\nnext\n", .zhCN))", "\(lineHeight("说明\n\n次\n", .zhCN))")
         check("E4 以行内代码开头的日语行也补高", "\(lineHeight("`code` の説明です\n\n次\n", .ja))", "\(lineHeight("説明です\n\n次\n", .ja))")
         check("E9 日语文末空行和中文一样高", "\(lineHeight("説明です\n", .ja, extra: true))", "\(lineHeight("说明\n", .zhCN, extra: true))")
+        check("F5 韩语文末空行和中文一样高", "\(lineHeight("한국어\n", .ko, extra: true))", "\(lineHeight("说明\n", .zhCN, extra: true))")
+        // 原文卡片（YAML）和代码块一样不补行高
+        @MainActor func firstHeight(_ md: String) -> CGFloat {
+            let v = makeView(md); v.layoutManager!.ensureLayout(for: v.textContainer!)
+            return v.layoutManager!.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).height
+        }
+        check("F3 YAML 卡片行高和代码块一样", "\(firstHeight("---\ntitle: a\nb: c\n---\n\n正文\n"))", "\(firstHeight("```\ntitle: a\nb: c\n```\n\n正文\n"))")
+        // 左方向键能越过看不见的外框标签
+        let arrow = makeView("Before\n\n<div align=\"center\">\n\nInside\n\n</div>\n\nAfter\n")
+        let ans = arrow.string as NSString
+        arrow.setSelectedRange(NSRange(location: ans.range(of: "After").location, length: 0)); arrow.moveLeft(nil)
+        check("F1 After 前按左到 Inside 末尾", "\(arrow.selectedRange().location)", "\(NSMaxRange(ans.range(of: "Inside")))")
+        arrow.setSelectedRange(NSRange(location: ans.range(of: "Inside").location, length: 0)); arrow.moveLeft(nil)
+        check("F1 Inside 前按左到 Before 末尾", "\(arrow.selectedRange().location)", "\(NSMaxRange(ans.range(of: "Before")))")
+        arrow.setSelectedRange(NSRange(location: 1, length: 0)); arrow.moveRight(nil)
+        check("F1 按右照常越过标签", "\(arrow.selectedRange().location)", "2")
+        // 选区只盖住外框标签的一半：不删，免得另一半落单；整对都在选区里照删
+        let half = "<div lang=\"ja\">\n\n一\n\n二\n\n</div>\n\n三\n"
+        let hv = makeView(half); let hns = hv.string as NSString
+        let two = hns.range(of: "二").location
+        hv.setSelectedRange(NSRange(location: two, length: NSMaxRange(hns.range(of: "三")) - two)); hv.deleteBackward(nil)
+        check("F2 删掉半对外框标签被拦下", MarkdownCodec.serialize(RichBridge.blocks(from: hv.textStorage!), preserving: half), half)
+        let fmt = makeView(half); let fns = fmt.string as NSString
+        let ftwo = fns.range(of: "二").location
+        check("F2 只改格式不拦", "\(fmt.shouldChangeText(in: NSRange(location: ftwo, length: NSMaxRange(fns.range(of: "三")) - ftwo), replacementString: nil))", "true")
+        arrow.setSelectedRange(NSRange(location: ans.range(of: "After").location, length: 5)); arrow.moveUp(nil)
+        check("F1 选中 After 按上离开", "\(arrow.selectedRange().location < ans.range(of: "After").location)", "true")
+        // 光标在标题里时，文末空行仍按正文的高度
+        let tail = makeView("# 标题\n\n正文\n"); tail.setSelectedRange(NSRange(location: 1, length: 0))
+        tail.typingAttributes = tail.textStorage!.attributes(at: 1, effectiveRange: nil)
+        tail.layoutManager!.ensureLayout(for: tail.textContainer!)
+        check("F5 光标在标题里时文末空行按正文高", "\(tail.layoutManager!.extraLineFragmentRect.height)", "22.0")
+        let whole = makeView(half); whole.selectAll(nil); whole.deleteBackward(nil)
+        check("F2 全选删除照常", "\(whole.string.contains("一"))", "false")
         // 从别的 App 贴进带下划线的文字，再加链接：保存成 <u>
         let pv = makeView("\n")
         let u = NSAttributedString(string: "hello", attributes: [.font: NSFont.systemFont(ofSize: 14), .underlineStyle: NSUnderlineStyle.single.rawValue])

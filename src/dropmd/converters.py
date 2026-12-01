@@ -208,7 +208,7 @@ def _save_images(text: str, media: Path) -> str:
         except ValueError:
             raw = b""
         if not raw or ext is None:
-            note = re.sub(r"-{2,}", lambda m: " ".join(m.group(0)), alt)   # 说明里的 -->、---> 会提前结束注释
+            note = re.sub(r"-{2,}", lambda m: " ".join(m.group(0)), " ".join(alt.split()))   # 并成一行（空行会截断注释）；-->、---> 会提前结束注释
             return tr(f"<!-- 图片{('：' + note) if note else ''}无法读取 -->", f"<!-- Image{(': ' + note) if note else ''} can't be read -->", f"<!-- 圖片{('：' + note) if note else ''}無法讀取 -->")
         count += 1
         name = f"image{count}.{ext}"
