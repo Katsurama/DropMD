@@ -681,6 +681,18 @@ MainActor.assumeIsolated {
         let (_, map) = RichBridge.attributedWithLineMap(markdown: lazy, baseURL: nil)
         check("引用懒续行带行号打开不崩溃", "\(map.allSatisfy { $0.line <= $0.endLine && $0.endLine <= 4 })", "true")
     }
+    // 打开后不改就保存，原文不变：<a> 里的转义、链接里套 <a>、上下标套用、单独的 \r
+    do {
+        for (name, src) in [("两段 <a> 之间成对的转义", "<a href=\"https://a.com\">\\*a</a> <a href=\"https://b.com\">b\\*</a>\n"),
+                            ("<a> 里的 \\$ 和整行公式", "Price <a href=\"https://e.com\">\\$5</a> and $x$\n"),
+                            ("Markdown 链接里套 <a>", "[<a href=\"https://e.com\"><img src=\"a.png\"></a>](https://outer.com)\n"),
+                            ("上标套下标", "<sup><sub>x</sub></sup>\n"),
+                            ("段落里单独的 \\r", "foo\rbar\n"),
+                            ("表格单元格里单独的 \\r", "| a\rb |\n| --- |\n")] {
+            let v = makeView(src)
+            check("不改保存不变：" + name, MarkdownCodec.serialize(RichBridge.blocks(from: v.textStorage!), preserving: src), src)
+        }
+    }
     // 外框标签旁边：整段替换不吞掉结尾标签；整个外框贴到一段中间不丢开头标签；只改格式不拦
     do {
         let src = "<div lang=\"ja\">\n\n一\n\n二\n\n</div>\n\n三\n"

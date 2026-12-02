@@ -512,7 +512,7 @@ enum RichStyle {
         if r.bold || kind.isHeading { font = setBold(font, true) }
         if r.sup || r.sub {
             font = scaled(font, 0.75)
-            a[.superscript] = r.sup ? 1 : -1
+            a[.superscript] = r.sup && r.sub ? 2 : r.sup ? 1 : -1   // 2：上标、下标套在一起（<sup><sub>x</sub></sup>），保存时两个都要写回
         }
         a[.font] = font
         if r.italic { a[.obliqueness] = italicObliqueness }

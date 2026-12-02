@@ -265,21 +265,24 @@ enum RichBridge {
                 continue
             }
             // 行内 HTML：<a href="...">...</a>
-            if r.literal, !kind.isMonospaced, let anchor = RichHTML.parseAnchorOpenTag(r.text),
-               let close = ((i + 1)..<runs.count).first(where: { runs[$0].literal && RichHTML.isAnchorCloseTag(runs[$0].text) }) {
+            // 外面已经是 Markdown 链接（[<a …>…</a>](…)）的不渲染：保存时会再包一层链接
+            if r.literal, !kind.isMonospaced, r.link == nil, let anchor = RichHTML.parseAnchorOpenTag(r.text),
+               let close = ((i + 1)..<runs.count).first(where: { runs[$0].literal && RichHTML.isAnchorCloseTag(runs[$0].text) }),
+               runs[close].link == nil {
                 let inner = Array(runs[(i + 1)..<close])
                 // 仅当内部全是单行纯文字或 <img> 标签时渲染为带链接富文本，其余回退原样标签
                 let canRenderInner = inner.allSatisfy { sub in
                     if sub.literal {
-                        return RichHTML.renderImageTag(sub.text, baseURL: baseURL) != nil
+                        return sub.link == nil && RichHTML.renderImageTag(sub.text, baseURL: baseURL) != nil
                     }
                     return sub.image == nil && !sub.bold && !sub.italic && !sub.underline && !sub.strike
                         && !sub.highlight && !sub.sup && !sub.sub && !sub.kbd && !sub.code
                         && sub.link == nil && !sub.text.contains("\n")
                 }
-                if !inner.isEmpty, canRenderInner {
-                    // 按保存时的写法拼回原文（文字要重新转义），没改过时才和原文对得上、照抄原文
-                    let rawJoined = MarkdownCodec.inline(Array(runs[i...close]), inCell: inCell)
+                // 按保存时的写法拼回原文（文字要重新转义），没改过时才和原文对得上、照抄原文。
+                // 单独拼这一段和整行一起拼转义可能不同（两段 <a> 之间成对的 \*、整行里另有 $ 公式）：对不上就不渲染，照原样标签显示
+                let rawJoined = MarkdownCodec.inline(Array(runs[i...close]), inCell: inCell)
+                if !inner.isEmpty, canRenderInner, MarkdownCodec.inline(runs, inCell: inCell).contains(rawJoined) {
                     let rendered = NSMutableAttributedString()
                     for sub in inner {
                         if sub.literal, let img = RichHTML.renderImageTag(sub.text, link: anchor.href, linkTitle: anchor.title, baseURL: baseURL) {
@@ -674,12 +677,19 @@ enum RichBridge {
         var items: [Entry] = []
         var index = 0
         while index < ns.length {
-            let para = ns.paragraphRange(for: NSRange(location: index, length: 0))
-            index = NSMaxRange(para)
+            // 只按换行（\n、段落分隔符）分段：原文段落里单独的 \r（老式 Mac 换行）不算分段，否则没改也被拆成两段
+            var end = index
+            while end < ns.length {
+                let c = ns.character(at: end)
+                end += 1
+                if c == 0x0A || c == 0x2029 { break }
+            }
+            let para = NSRange(location: index, length: end - index)
+            index = end
             var content = para
-            if content.length > 0 {
-                let last = ns.character(at: NSMaxRange(content) - 1)
-                if last == 0x0A || last == 0x2029 || last == 0x0D { content.length -= 1 }
+            if content.length > 0, [0x0A, 0x2029].contains(ns.character(at: NSMaxRange(content) - 1)) {
+                content.length -= 1
+                if content.length > 0, ns.character(at: NSMaxRange(content) - 1) == 0x0D { content.length -= 1 }   // \r\n
             }
             let attrs = para.length > 0 ? storage.attributes(at: para.location, effectiveRange: nil) : [:]
             if attrs[DMKey.codeGap] != nil, content.length == 0 { continue }
@@ -845,7 +855,7 @@ enum RichBridge {
                     r.highlight = a[DMKey.highlight] != nil
                     let shift = (a[.superscript] as? Int) ?? 0
                     r.sup = shift > 0
-                    r.sub = shift < 0
+                    r.sub = shift < 0 || shift == 2
                     r.kbd = a[DMKey.kbd] != nil
                     r.link = a[DMKey.link] as? String
                     if r.link != nil {
@@ -910,7 +920,7 @@ enum RichBridge {
             r.highlight = a[DMKey.highlight] != nil
             let shift = (a[.superscript] as? Int) ?? 0
             r.sup = shift > 0
-            r.sub = shift < 0
+            r.sub = shift < 0 || shift == 2
             r.kbd = a[DMKey.kbd] != nil
             r.code = a[DMKey.inlineCode] != nil
             r.literal = a[DMKey.literal] != nil
