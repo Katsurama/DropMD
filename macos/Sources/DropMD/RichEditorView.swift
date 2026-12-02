@@ -35,8 +35,7 @@ struct RichTextEditor: NSViewRepresentable {
         tv.isAutomaticSpellingCorrectionEnabled = false
         tv.isContinuousSpellCheckingEnabled = false
         tv.isAutomaticLinkDetectionEnabled = false
-        tv.usesFindBar = true
-        tv.isIncrementalSearchingEnabled = true
+        tv.usesFindBar = false   // 查找用 DropMD 自己的查找框（FindBar）
         tv.drawsBackground = true
         tv.backgroundColor = RichStyle.paperColor
         tv.textContainerInset = NSSize(width: 32, height: 40)
@@ -78,7 +77,10 @@ struct RichTextEditor: NSViewRepresentable {
             MainActor.assumeIsolated { coordinator.reloadIfPending(tv) }
         }
         tv.onFocusChange = { [weak controller] focused in
-            MainActor.assumeIsolated { controller?.updateSelectionState(richFocused: focused) }
+            MainActor.assumeIsolated {
+                if focused { controller?.lastFocusedRich = true }
+                controller?.updateSelectionState(richFocused: focused)
+            }
         }
         // 双页：滚动右边时，左边的原文跟着滚（单页关闭通知以减少 120Hz 滚动派发开销）
         scroll.contentView.postsBoundsChangedNotifications = !controller.isRichMode
@@ -233,6 +235,8 @@ struct RichTextEditor: NSViewRepresentable {
             // 停顿片刻再转换为 Markdown，连续输入时不卡顿（自动保存会在之后写入）
             // 文档越大转换越久：等待时间跟着上次的耗时变长，长文档里不会每次停顿都卡一下（保存、关窗前仍立刻写回）
             scheduleFlush(after: max(0.25, min(3, lastFlushSeconds * 8)))
+            // 查找框开着：单页改的字要等写回才进文档，这里先按单页现在的文字重新找，高亮不错位
+            MainActor.assumeIsolated { parent.controller.finder.refresh() }
         }
 
         /// 停顿后写回；输入法还有没确认的拼音时再等等（按 Esc 取消拼音不会通知改了字，先写回就会把拼音存进文件）

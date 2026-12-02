@@ -517,3 +517,10 @@
 "Apple 智能拒绝处理这段内容（涉及敏感话题），可以选中其中一部分再试。" = "Apple Intelligence declined to process this content because it touches on sensitive topics. Select part of it and try again.";
 "（有一部分内容涉及敏感话题，Apple 智能没有处理）" = "(Part of the content touches on sensitive topics and was not processed by Apple Intelligence.)";
 "这个文件正在 DropMD 中打开，请先保存并关闭后再追加。" = "This file is open in DropMD. Save and close it before appending.";
+"查找" = "Find";
+"查找…" = "Find…";
+"查找下一个" = "Find Next";
+"查找上一个" = "Find Previous";
+"用所选内容查找" = "Use Selection for Find";
+"无结果" = "No Results";
+"关闭" = "Close";

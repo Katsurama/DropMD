@@ -112,13 +112,23 @@ final class SplitScrollView: NSScrollView {
 /// 带当前逻辑行背景高亮的源码文本视图（仅在无选区时绘制）。
 final class SourceTextView: NSTextView {
     private var lastCaretLineRect: NSRect = .zero
+    /// 拿到光标时通知（查找用：记下最后编辑的是左边）
+    var onFocus: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?() }
+        return ok
+    }
 
     override func mouseMoved(with event: NSEvent) {
+        if HandCursorButton.claimPointer(event) { return }   // 鼠标在浮出的查找框按钮上
         super.mouseMoved(with: event)
         if pointerOnScroller(event) { NSCursor.arrow.set() }
     }
 
     override func cursorUpdate(with event: NSEvent) {
+        if HandCursorButton.claimPointer(event) { return }
         if pointerOnScroller(event) { NSCursor.arrow.set() } else { super.cursorUpdate(with: event) }
     }
     private var scaleObservers: [NSObjectProtocol] = []

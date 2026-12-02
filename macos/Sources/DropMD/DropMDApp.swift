@@ -318,6 +318,21 @@ struct FormatCommands: Commands {
             Divider()
             ActionMenuItems(actions: [.exportPDF, .exportWord, .exportHTML], editor: editor)
         }
+        // “编辑 ▸ 查找”：打开 DropMD 自己的查找框，在当前编辑区里找
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Menu("查找") {
+                Button("查找…") { editor?.finder.show() }
+                    .keyboardShortcut("f")
+                Button("查找下一个") { editor?.finder.next() }
+                    .keyboardShortcut("g")
+                Button("查找上一个") { editor?.finder.previous() }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                Button("用所选内容查找") { editor?.finder.useSelection() }
+                    .keyboardShortcut("e")
+            }
+            .disabled(editor == nil)
+        }
         CommandGroup(before: .toolbar) {
             Button("单页", systemImage: "doc.richtext") { switchMode?(.rich) }
                 .keyboardShortcut("1")
@@ -501,3 +516,5 @@ enum HelpDocs {
     }
 
 }
+
+

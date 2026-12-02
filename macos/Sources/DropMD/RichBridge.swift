@@ -27,15 +27,14 @@ enum RichBridge {
                 if g.blocks.count > 1, case .line(let l) = parsed.blocks[b], l.kind.tight {
                     let from = lineCursor[g.lines.lowerBound] ?? g.lines.lowerBound
                     var nextFrom = min(from + 1, g.lines.upperBound)
-                    // 引用里夹着不带 > 的续行（> a、b、c、> d）时，前面几项已经把行用完：别再往后找，否则范围倒过来直接崩溃
-                    if idx + 1 < g.blocks.count, from + 1 < g.lines.upperBound {
-                        for k in (from + 1)..<g.lines.upperBound {
-                            let lineText = parsed.lines[k]
-                            if l.kind == .quote {
-                                if lineText.range(of: #"^ {0,3}>"#, options: .regularExpression) != nil { nextFrom = k; break }
-                            } else if lineText.range(of: #"^[ \t]*([-*+]|\d{1,9}[.)])(?:[ \t]|$)"#, options: .regularExpression) != nil {
-                                nextFrom = k; break
-                            }
+                    if idx + 1 >= g.blocks.count {
+                        nextFrom = g.lines.upperBound
+                    } else if l.kind == .quote {
+                        // 引用每一行（包括不带 > 的续行：> a、b、c、> d）各是一块：一块对一行
+                    } else if from + 1 < g.lines.upperBound {
+                        for k in (from + 1)..<g.lines.upperBound
+                        where parsed.lines[k].range(of: #"^[ \t]*([-*+]|\d{1,9}[.)])(?:[ \t]|$)"#, options: .regularExpression) != nil {
+                            nextFrom = k; break
                         }
                     } else {
                         nextFrom = g.lines.upperBound
@@ -282,7 +281,13 @@ enum RichBridge {
                 // 按保存时的写法拼回原文（文字要重新转义），没改过时才和原文对得上、照抄原文。
                 // 单独拼这一段和整行一起拼转义可能不同（两段 <a> 之间成对的 \*、整行里另有 $ 公式）：对不上就不渲染，照原样标签显示
                 let rawJoined = MarkdownCodec.inline(Array(runs[i...close]), inCell: inCell)
-                if !inner.isEmpty, canRenderInner, MarkdownCodec.inline(runs, inCell: inCell).contains(rawJoined) {
+                // 把这一段换成原样文字后整行写出来要和原来完全一样（不能只看包含：同一行别处恰好有一样的字会误判）
+                var replaced = Array(runs[..<i])
+                var rawRun = MDRun(text: rawJoined); rawRun.literal = true
+                replaced.append(rawRun)
+                replaced += runs[(close + 1)...]
+                if !inner.isEmpty, canRenderInner,
+                   MarkdownCodec.inline(replaced, heading: kind.isHeading, inCell: inCell) == MarkdownCodec.inline(runs, heading: kind.isHeading, inCell: inCell) {
                     let rendered = NSMutableAttributedString()
                     for sub in inner {
                         if sub.literal, let img = RichHTML.renderImageTag(sub.text, link: anchor.href, linkTitle: anchor.title, baseURL: baseURL) {
@@ -689,7 +694,6 @@ enum RichBridge {
             var content = para
             if content.length > 0, [0x0A, 0x2029].contains(ns.character(at: NSMaxRange(content) - 1)) {
                 content.length -= 1
-                if content.length > 0, ns.character(at: NSMaxRange(content) - 1) == 0x0D { content.length -= 1 }   // \r\n
             }
             let attrs = para.length > 0 ? storage.attributes(at: para.location, effectiveRange: nil) : [:]
             if attrs[DMKey.codeGap] != nil, content.length == 0 { continue }

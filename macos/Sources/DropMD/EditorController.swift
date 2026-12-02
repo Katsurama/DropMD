@@ -125,6 +125,7 @@ final class EditorController: ObservableObject {
             // 双页左边刚打的字还在等着排到右边：先排好，免得马上用工具栏时改的是旧内容
             if isRichMode { reloadRichIfPending?() }
             updateSelectionState()
+            finder.refresh()   // 换了编辑区，也在单页重排之后再找，免得高亮被重排抹掉
         }
     }
 
@@ -204,6 +205,7 @@ final class EditorController: ObservableObject {
     // MARK: - 文本变化
 
     func textChanged(_ text: String) {
+        if finder.visible { DispatchQueue.main.async { [weak self] in self?.finder.refresh() } }   // 改了字，匹配跟着更新
         // 单页写回时已经记过这一版（noteFlushed）：界面下一轮送来同样的文字不再算一次修改，
         // 否则写回后马上开始的 AI 整理会被误判为“处理期间文档已修改”
         if text != pendingText { editVersion &+= 1 }
@@ -281,6 +283,7 @@ final class EditorController: ObservableObject {
     var richTextEdited = false
 
     func richReloaded(lineMap map: RichBridge.LineMap, for text: String) {
+        finder.refresh()   // 单页按新内容重排后临时高亮没了，重新找一遍
         lineMap = map
         lineMapText = text
         richMarkdown = text
@@ -540,6 +543,22 @@ final class EditorController: ObservableObject {
         let inner = sel.length > 0 ? ns.substring(with: sel) : placeholder
         replace(sel, with: left + inner + right,
                 select: NSRange(location: sel.location + l, length: (inner as NSString).length))
+    }
+
+    /// 文中查找（工具栏放大镜、⌘F）
+    lazy var finder: FindModel = {
+        let model = FindModel()
+        model.target = { [weak self] in self?.findTarget }
+        return model
+    }()
+
+    /// 双页里最后拿到光标的是不是右边。只在某一边拿到光标时改：点查找框时两边都失去光标，不能算换边
+    var lastFocusedRich = false
+
+    /// 查哪一边：单页查单页；双页查最后点过的那一边，默认左边原文
+    private var findTarget: NSTextView? {
+        if isRichMode { return richView }
+        return lastFocusedRich ? (richView ?? textView) : (textView ?? richView)
     }
 
     /// 双页原文用的换行：Windows 换行（CRLF）的文件插入、改写时也用 CRLF。

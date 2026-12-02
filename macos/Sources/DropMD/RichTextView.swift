@@ -1009,6 +1009,7 @@ final class RichTextView: NSTextView {
 
     /// 移到能点的地方时显示手形指针（链接由系统处理）；移到代码块上时在右上角显示“复制”按钮
     override func mouseMoved(with event: NSEvent) {
+        if HandCursorButton.claimPointer(event) { return }   // 鼠标在浮出的查找框按钮上
         super.mouseMoved(with: event)
         if pointerOnScroller(event) { updateCopyButton(at: nil); return NSCursor.arrow.set() }
         let point = convert(event.locationInWindow, from: nil)
@@ -1244,6 +1245,7 @@ final class RichTextView: NSTextView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
+        if HandCursorButton.claimPointer(event) { return }
         let point = convert(event.locationInWindow, from: nil)
         if pointerOnScroller(event) {
             NSCursor.arrow.set()

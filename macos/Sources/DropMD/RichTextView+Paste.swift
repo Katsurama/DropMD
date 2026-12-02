@@ -473,6 +473,8 @@ extension RichTextView {
                 return old
             }
             var a = old.filter { Self.keptKeys.contains($0.key) }
+            // 别处的上标可能叠两层（值为 2）；DropMD 里 2 表示上标套下标，统一成一层上标或下标
+            if let shift = a[.superscript] as? Int, shift != 0 { a[.superscript] = shift > 0 ? 1 : -1 }
             if RichBridge.tableBlock(of: old) != nil { a[.paragraphStyle] = old[.paragraphStyle] }
             let font = old[.font] as? NSFont
             if a[DMKey.inlineCode] == nil, a[DMKey.kbd] == nil, a[.attachment] == nil {

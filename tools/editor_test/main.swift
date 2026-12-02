@@ -675,11 +675,48 @@ MainActor.assumeIsolated {
         let reopened = makeView(saved)
         check("粘贴半对外框标签：重新打开不显示标签", "\(reopened.string.contains("div"))", "false")
     }
+    // 文中查找：不分大小写，全部高亮，下一个、上一个循环；关掉后高亮去掉、文字不变
+    do {
+        let tv = makeView("Apple 苹果\n\n苹果派 apple\n\n还有一个苹果\n")
+        let before = tv.string
+        let f = FindModel(); f.target = { tv }
+        f.show(); f.query = "苹果"
+        check("查找：三处苹果", "\(f.count)", "3")
+        f.next(); f.next(); f.next()
+        check("查找：下一个绕回第一处", "\(f.current)", "0")
+        f.previous()
+        check("查找：上一个绕到最后一处", "\(f.current)", "2")
+        f.query = "APPLE"
+        check("查找：不分大小写", "\(f.count)", "2")
+        let lm = tv.layoutManager!
+        check("查找：匹配处有高亮", "\(lm.temporaryAttribute(.backgroundColor, atCharacterIndex: 0, effectiveRange: nil) != nil)", "true")
+        f.close()
+        check("查找：关闭后高亮去掉", "\(lm.temporaryAttribute(.backgroundColor, atCharacterIndex: 0, effectiveRange: nil) == nil)", "true")
+        check("查找：文字不变", "\(tv.string == before)", "true")
+        f.show(); f.query = "没有的词"
+        check("查找：没有结果", "\(f.count)", "0")
+        // 改了字（全删）再按下一个：不按旧位置去选，不崩溃
+        f.query = "苹果"
+        tv.textStorage!.replaceCharacters(in: NSRange(location: 0, length: tv.textStorage!.length), with: "")
+        f.next()
+        check("查找：文字删光后下一个不崩溃", "\(f.count)", "0")
+        // 关掉后再用同一个词 ⌘E：照样找到
+        let e = makeView("apple pie apple\n"); let fe = FindModel(); fe.target = { e }
+        fe.show(); fe.query = "apple"; fe.close()
+        e.setSelectedRange(NSRange(location: 0, length: 5)); fe.useSelection()
+        check("查找：关掉后同一个词 ⌘E", "\(fe.count)", "2")
+        // 只清自己画的高亮：别处的临时底色（如输入法正在输入的字）不动
+        let other = NSRange(location: 6, length: 3)
+        e.layoutManager!.addTemporaryAttribute(.backgroundColor, value: NSColor.red, forCharacterRange: other)
+        fe.close()
+        check("查找：关闭时不清别处的底色", "\(e.layoutManager!.temporaryAttribute(.backgroundColor, atCharacterIndex: 6, effectiveRange: nil) != nil)", "true")
+    }
     // 引用里夹着不带 > 的续行：双页带行号打开不崩溃，每块都对上一行
     do {
         let lazy = "> a\nb\nc\n> d\n"
         let (_, map) = RichBridge.attributedWithLineMap(markdown: lazy, baseURL: nil)
         check("引用懒续行带行号打开不崩溃", "\(map.allSatisfy { $0.line <= $0.endLine && $0.endLine <= 4 })", "true")
+        check("引用懒续行每块对上自己那一行", map.map { "\($0.line)" }.joined(separator: ","), "0,1,2,3")
     }
     // 打开后不改就保存，原文不变：<a> 里的转义、链接里套 <a>、上下标套用、单独的 \r
     do {
@@ -688,7 +725,9 @@ MainActor.assumeIsolated {
                             ("Markdown 链接里套 <a>", "[<a href=\"https://e.com\"><img src=\"a.png\"></a>](https://outer.com)\n"),
                             ("上标套下标", "<sup><sub>x</sub></sup>\n"),
                             ("段落里单独的 \\r", "foo\rbar\n"),
-                            ("表格单元格里单独的 \\r", "| a\rb |\n| --- |\n")] {
+                            ("表格单元格里单独的 \\r", "| a\rb |\n| --- |\n"),
+                            ("代码行末尾的 \\r", "```\nfoo\r\r\n```\n"),
+                            ("代码片段里恰好有一样的 <a>", "`<a href=\"https://a.com\">*a</a>` <a href=\"https://a.com\">\\*a</a> <a href=\"https://b.com\">b\\*</a>\n")] {
             let v = makeView(src)
             check("不改保存不变：" + name, MarkdownCodec.serialize(RichBridge.blocks(from: v.textStorage!), preserving: src), src)
         }

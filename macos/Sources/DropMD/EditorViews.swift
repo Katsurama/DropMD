@@ -26,6 +26,7 @@ struct MarkdownTextView: NSViewRepresentable {
         layout.addTextContainer(container)
 
         let tv = SourceTextView(frame: .zero, textContainer: container)
+        tv.onFocus = { [weak controller] in MainActor.assumeIsolated { controller?.lastFocusedRich = false } }
         tv.wantsLayer = true
         tv.layerContentsRedrawPolicy = .onSetNeedsDisplay
         tv.isRichText = false
@@ -36,8 +37,7 @@ struct MarkdownTextView: NSViewRepresentable {
         tv.isAutomaticTextReplacementEnabled = false
         tv.isAutomaticSpellingCorrectionEnabled = false
         tv.isContinuousSpellCheckingEnabled = false
-        tv.usesFindBar = true
-        tv.isIncrementalSearchingEnabled = true
+        tv.usesFindBar = false   // 查找用 DropMD 自己的查找框（FindBar）
         tv.drawsBackground = true
         tv.backgroundColor = .textBackgroundColor
         tv.textContainerInset = NSSize(width: 16, height: 24)
@@ -292,6 +292,7 @@ struct EditorView: View {
                     .ignoresSafeArea(.container, edges: .top)
             }
         }
+        .overlay(alignment: .topTrailing) { FindBarHost(model: editor.finder) }
     }
 
     /// 两边最窄各留 240 点；窗口太窄时各占一半
@@ -393,6 +394,15 @@ struct EditorView: View {
                 .help("写作工具")
                 .accessibilityLabel("写作工具")
             }
+        }
+        // 查找单独一个按钮，不和文件操作放在一组：在正文右上角浮出查找框（和 ⌘F 一样）
+        ToolbarItem(placement: .primaryAction) {
+            Button { editor.finder.show() } label: { Label("查找", systemImage: "magnifyingglass") }
+                .help("查找")
+                .accessibilityLabel("查找")
+        }
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
         }
         ToolbarItemGroup(placement: .primaryAction) {
             Button { openWindow(id: "converter") } label: { Label("转换文件", systemImage: "arrow.down.doc") }
