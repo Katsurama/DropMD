@@ -675,6 +675,12 @@ MainActor.assumeIsolated {
         let reopened = makeView(saved)
         check("粘贴半对外框标签：重新打开不显示标签", "\(reopened.string.contains("div"))", "false")
     }
+    // 引用里夹着不带 > 的续行：双页带行号打开不崩溃，每块都对上一行
+    do {
+        let lazy = "> a\nb\nc\n> d\n"
+        let (_, map) = RichBridge.attributedWithLineMap(markdown: lazy, baseURL: nil)
+        check("引用懒续行带行号打开不崩溃", "\(map.allSatisfy { $0.line <= $0.endLine && $0.endLine <= 4 })", "true")
+    }
     // 外框标签旁边：整段替换不吞掉结尾标签；整个外框贴到一段中间不丢开头标签；只改格式不拦
     do {
         let src = "<div lang=\"ja\">\n\n一\n\n二\n\n</div>\n\n三\n"

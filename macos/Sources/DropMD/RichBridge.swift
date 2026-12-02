@@ -27,7 +27,8 @@ enum RichBridge {
                 if g.blocks.count > 1, case .line(let l) = parsed.blocks[b], l.kind.tight {
                     let from = lineCursor[g.lines.lowerBound] ?? g.lines.lowerBound
                     var nextFrom = min(from + 1, g.lines.upperBound)
-                    if idx + 1 < g.blocks.count {
+                    // 引用里夹着不带 > 的续行（> a、b、c、> d）时，前面几项已经把行用完：别再往后找，否则范围倒过来直接崩溃
+                    if idx + 1 < g.blocks.count, from + 1 < g.lines.upperBound {
                         for k in (from + 1)..<g.lines.upperBound {
                             let lineText = parsed.lines[k]
                             if l.kind == .quote {
