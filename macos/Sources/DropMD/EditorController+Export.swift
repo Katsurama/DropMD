@@ -130,11 +130,7 @@ extension EditorController {
         // 写回的文字下一轮才进到文档里，下一轮再存
         DispatchQueue.main.async { [weak self] in
             guard let doc = NSDocumentController.shared.document(for: window), let type = doc.fileType else { return }
-            doc.save(to: url, ofType: type, for: .saveOperation) { error in
-                if let error {
-                    self?.alert(String(localized: "无法分享"), error.localizedDescription)
-                    return
-                }
+            let present = {
                 guard let view = window.contentView else { return }
                 let top = view.safeAreaInsets.top
                 let shareX: CGFloat
@@ -145,6 +141,15 @@ extension EditorController {
                 }
                 let anchor = NSRect(x: shareX, y: view.isFlipped ? top - 1 : view.bounds.maxY - top, width: 1, height: 1)
                 NSSharingServicePicker(items: [url]).show(relativeTo: anchor, of: view, preferredEdge: view.isFlipped ? .maxY : .minY)
+            }
+            // .txt 只能看、不能存成这种格式：存了反而报错、分享不了，直接分享磁盘上的文件
+            guard let uti = UTType(type), MarkdownDocument.writableContentTypes.contains(where: { uti.conforms(to: $0) }) else { return present() }
+            doc.save(to: url, ofType: type, for: .saveOperation) { error in
+                if let error {
+                    self?.alert(String(localized: "无法分享"), error.localizedDescription)
+                    return
+                }
+                present()
             }
         }
     }

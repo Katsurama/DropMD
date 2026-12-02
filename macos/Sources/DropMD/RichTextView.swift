@@ -1138,11 +1138,22 @@ final class RichTextView: NSTextView {
             let p = ns.paragraphRange(for: NSRange(location: loc, length: 0))
             loc = NSMaxRange(p)
             guard p.length > 0, storage.attribute(DMKey.htmlRaw, at: p.location, effectiveRange: nil) != nil else { continue }
+            let hasNewline = ns.character(at: NSMaxRange(p) - 1) == 0x0A
+            let content = NSRange(location: p.location, length: p.length - (hasNewline ? 1 : 0))
+            if attributesOnly {
+                // 只改格式不删字：看不见的外框标签、块的边界都不碍事，只有展示型 HTML 块里的一部分不能改（保存时写回原来的 HTML）
+                if storage.attribute(DMKey.htmlHidden, at: p.location, effectiveRange: nil) != nil { continue }
+                // 一个 HTML 块可能占好几段：整块都选中才算整块
+                var block = p
+                if storage.attribute(DMKey.htmlBlockID, at: p.location, longestEffectiveRange: &block,
+                                     in: NSRange(location: 0, length: storage.length)) == nil { block = p }
+                let whole = range.location <= block.location && NSMaxRange(range) >= NSMaxRange(block)
+                if !whole, NSIntersectionRange(range, content).length > 0 { return true }
+                continue
+            }
             // 只删一个看不见的外框标签（在它下一行开头按退格）：看不出删了什么，保存后另一半标签落单
             if storage.attribute(DMKey.htmlHidden, at: p.location, effectiveRange: nil) != nil,
                range.length > 0, NSEqualRanges(NSUnionRange(range, p), p) { return true }
-            let hasNewline = ns.character(at: NSMaxRange(p) - 1) == 0x0A
-            let content = NSRange(location: p.location, length: p.length - (hasNewline ? 1 : 0))
             if htmlBlockHit(ns, block: p, content: content, hasNewline: hasNewline, range, replacement) { return true }
         }
         return false
@@ -1151,21 +1162,24 @@ final class RichTextView: NSTextView {
     private static func htmlBlockHit(_ ns: NSString, block p: NSRange, content: NSRange, hasNewline: Bool,
                                      _ range: NSRange, _ replacement: String) -> Bool {
         let start = range.location, end = NSMaxRange(range)
+        // 按字节看换行：Swift 把 "\r\n" 当一个字，hasSuffix("\n") 认不出 Windows 换行
+        let endsWithNewline = replacement.unicodeScalars.last == "\n"
+        let startsWithNewline = replacement.unicodeScalars.first.map { $0 == "\n" || $0 == "\r" } ?? false
         if range.length == 0 {
             // 插入：块中间不行；块首只能插入以换行结尾的内容，块尾只能插入以换行开头的内容
             if start > content.location && start < NSMaxRange(content) { return true }
-            if start == content.location { return !replacement.hasSuffix("\n") }
-            if start == NSMaxRange(content) { return !replacement.hasPrefix("\n") }
+            if start == content.location { return !endsWithNewline }
+            if start == NSMaxRange(content) { return !startsWithNewline }
             return false
         }
         if end < p.location || start >= NSMaxRange(p) { return false }       // 没碰到这一块
         if start <= p.location && end >= NSMaxRange(p) { return false }      // 整块都在删除范围里
         if end == p.location {
-            // 删掉块前面的换行：前一段剩下的字会并进块里
+            // 删掉块前面的换行：前一段剩下的字会并进块里；整段换成不带换行的字（三击选中整段再打字）也一样
             let prevStart = ns.paragraphRange(for: NSRange(location: start, length: 0)).location
-            return start > prevStart
+            return start > prevStart || (!replacement.isEmpty && !endsWithNewline)
         }
-        if start < p.location { return end < NSMaxRange(content) }           // 从前面删到块里：块的内容全删掉才行
+        if start < p.location { return end < NSMaxRange(p) }                 // 从前面删到块里：连块的换行一起删掉才行，否则留下的换行保存时又写回整块
         if hasNewline && start == NSMaxRange(content) {
             // 删掉块的换行：后一段的字会并进块里；后一段是空段落时没关系
             return end < ns.length && ns.character(at: end) != 0x0A

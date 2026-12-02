@@ -91,7 +91,10 @@ struct MarkdownDocument: FileDocument {
     }
 
     private static func detect(_ data: Data) -> (text: String, encoding: String.Encoding, bom: Data)? {
-        for (mark, encoding) in [([0xEF, 0xBB, 0xBF], String.Encoding.utf8), ([0xFF, 0xFE], .utf16LittleEndian), ([0xFE, 0xFF], .utf16BigEndian)] as [([UInt8], String.Encoding)] {
+        // UTF-32 小端的 BOM（FF FE 00 00）开头和 UTF-16 小端（FF FE）一样，要先认
+        for (mark, encoding) in [([0xEF, 0xBB, 0xBF], String.Encoding.utf8), ([0xFF, 0xFE, 0x00, 0x00], .utf32LittleEndian),
+                                 ([0x00, 0x00, 0xFE, 0xFF], .utf32BigEndian), ([0xFF, 0xFE], .utf16LittleEndian),
+                                 ([0xFE, 0xFF], .utf16BigEndian)] as [([UInt8], String.Encoding)] {
             if data.starts(with: mark), let s = String(data: Data(data.dropFirst(mark.count)), encoding: encoding) {
                 return (s, encoding, Data(mark))
             }

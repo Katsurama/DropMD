@@ -21,6 +21,7 @@ import json
 import os
 import signal
 import sys
+import traceback
 from pathlib import Path
 
 
@@ -62,7 +63,7 @@ def _status(out: _Out, args: list[str]) -> int:
 
 def _convert(out: _Out) -> int:
     from .converters import Options, convert
-    from .errors import describe
+    from .errors import ConversionError, describe
 
     req = json.loads(sys.stdin.read() or "{}")
     o = req.get("options", {})
@@ -81,6 +82,9 @@ def _convert(out: _Out) -> int:
             info = convert(Path(job["src"]), Path(job["dst"]), options)
             out.send({"event": "result", "index": i, "ok": True, "info": info})
         except Exception as exc:  # noqa: BLE001 — 任何错误都以中文反馈
+            if not isinstance(exc, ConversionError):
+                with contextlib.suppress(OSError):   # 磁盘满时写日志也会失败，不能因此不报结果
+                    traceback.print_exc(file=sys.stderr)   # 意外错误：出错位置写进日志，界面只显示简短说明
             out.send({"event": "result", "index": i, "ok": False, "info": describe(exc)})
     out.send({"event": "finished"})
     return 0

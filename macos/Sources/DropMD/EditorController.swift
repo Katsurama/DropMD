@@ -204,8 +204,10 @@ final class EditorController: ObservableObject {
     // MARK: - 文本变化
 
     func textChanged(_ text: String) {
+        // 单页写回时已经记过这一版（noteFlushed）：界面下一轮送来同样的文字不再算一次修改，
+        // 否则写回后马上开始的 AI 整理会被误判为“处理期间文档已修改”
+        if text != pendingText { editVersion &+= 1 }
         pendingText = text
-        editVersion &+= 1
         // 字数和语言要扫全文：停顿后再算，长文档连续打字不卡
         statsWork?.cancel()
         let stats = DispatchWorkItem { [weak self] in
@@ -228,6 +230,13 @@ final class EditorController: ObservableObject {
         // 单页打的字停一下才交给文档：文件恰好在这之前被删时，监视那一刻还看不出改过，这里补上
         if let url = fileURL, !FileManager.default.fileExists(atPath: url.path) { fileWentAway() }
         scheduleTitleAndMetadataUpdate(text)
+    }
+
+    /// 单页刚写回文档：文档要到下一轮才把新文字交给 textChanged，先在这里记下这一版
+    func noteFlushed(_ text: String) {
+        guard text != pendingText else { return }
+        pendingText = text
+        editVersion &+= 1
     }
 
     func scheduleHighlight() {
@@ -533,16 +542,30 @@ final class EditorController: ObservableObject {
                 select: NSRange(location: sel.location + l, length: (inner as NSString).length))
     }
 
+    /// 双页原文用的换行：Windows 换行（CRLF）的文件插入、改写时也用 CRLF。
+    /// Swift 把 "\r\n" 当成一个字，hasSuffix("\n") 认不出它，判断行尾要用这里的值
+    var sourceEOL: String { (textView?.string ?? "").contains("\r\n") ? "\r\n" : "\n" }
+
+    /// 插入的文字换成文件的换行方式（原有的 CRLF 先统一成 LF，免得变成 \r\r\n）
+    func inSourceEOL(_ text: String) -> String {
+        let lf = text.replacingOccurrences(of: "\r\n", with: "\n")
+        return sourceEOL == "\n" ? lf : lf.replacingOccurrences(of: "\n", with: "\r\n")
+    }
+
+    /// 末尾连着几个换行（最多数到 2）：LF、CRLF 混用的文件也认得出
+    static func trailingNewlines(_ s: String) -> Int { s.reversed().prefix(2).prefix(while: \.isNewline).count }
+
     /// 对选中的每一行切换前缀（引用、列表等）
     func toggleLinePrefix(_ prefix: String, numbered: Bool = false) {
         guard let tv = textView else { return }
         let ns = tv.string as NSString
+        let eol = sourceEOL
         let lineRange = ns.lineRange(for: tv.selectedRange())
         var block = ns.substring(with: lineRange)
-        let hadNewline = block.hasSuffix("\n")
-        if hadNewline { block.removeLast() }
-        let lines = toggledPrefixLines(block.components(separatedBy: "\n"), prefix: prefix, numbered: numbered)
-        let result = lines.joined(separator: "\n") + (hadNewline ? "\n" : "")
+        let ending = block.last?.isNewline == true ? String(block.removeLast()) : ""
+        let rows = block.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        let lines = toggledPrefixLines(rows, prefix: prefix, numbered: numbered)
+        let result = lines.joined(separator: eol) + ending
         replace(lineRange, with: result, select: NSRange(location: lineRange.location, length: (result as NSString).length))
     }
 
@@ -552,11 +575,10 @@ final class EditorController: ObservableObject {
         let ns = tv.string as NSString
         let lineRange = ns.lineRange(for: NSRange(location: tv.selectedRange().location, length: 0))
         var line = ns.substring(with: lineRange)
-        let hadNewline = line.hasSuffix("\n")
-        if hadNewline { line.removeLast() }
+        let ending = line.last?.isNewline == true ? String(line.removeLast()) : ""
         let stripped = line.replacingOccurrences(of: #"^#{1,6}[ \t]*"#, with: "", options: .regularExpression)
-        let result = (level > 0 ? String(repeating: "#", count: level) + " " : "") + stripped + (hadNewline ? "\n" : "")
-        replace(lineRange, with: result, select: NSRange(location: lineRange.location + (result as NSString).length - (hadNewline ? 1 : 0), length: 0))
+        let result = (level > 0 ? String(repeating: "#", count: level) + " " : "") + stripped + ending
+        replace(lineRange, with: result, select: NSRange(location: lineRange.location + (result as NSString).length - (ending as NSString).length, length: 0))
     }
 
     /// 在当前位置插入独立的块（前后自动补空行）
@@ -564,12 +586,13 @@ final class EditorController: ObservableObject {
         guard let tv = textView else { return }
         let ns = tv.string as NSString
         let sel = tv.selectedRange()
+        let eol = sourceEOL
         var prefix = ""
         if sel.location > 0 {
-            let before = ns.substring(to: sel.location)
-            if !before.hasSuffix("\n\n") { prefix = before.hasSuffix("\n") ? "\n" : "\n\n" }
+            let n = Self.trailingNewlines(ns.substring(to: sel.location))
+            prefix = String(repeating: eol, count: 2 - n)
         }
-        let text = prefix + block + "\n"
+        let text = prefix + inSourceEOL(block) + eol
         var select: NSRange?
         if let placeholder, let r = text.range(of: placeholder) {
             let loc = (String(text[..<r.lowerBound]) as NSString).length
@@ -591,7 +614,7 @@ final class EditorController: ObservableObject {
         case .superscriptText: if let r = rich { r.toggle(.sup) } else { wrap("<sup>", "</sup>", placeholder: String(localized: "上标")) }
         case .subscriptText: if let r = rich { r.toggle(.sub) } else { wrap("<sub>", "</sub>", placeholder: String(localized: "下标")) }
         case .kbd: if let r = rich { r.toggle(.kbd) } else { wrap("<kbd>", "</kbd>", placeholder: "⌘") }
-        case .lineBreak: if let r = rich { r.insertSoftBreak() } else { replaceSelection(with: "<br>\n") }
+        case .lineBreak: if let r = rich { r.insertSoftBreak() } else { replaceSelection(with: "<br>" + sourceEOL) }
         case .body: heading(0)
         case .heading1: heading(1)
         case .heading2: heading(2)
@@ -785,7 +808,8 @@ final class EditorController: ObservableObject {
             replaceSelection(with: "[^\(n)]")
             guard let tv = textView else { return }
             let end = (tv.string as NSString).length
-            let suffix = (tv.string.hasSuffix("\n") ? "\n" : "\n\n") + "[^\(n)]: \(note)\n"
+            let eol = sourceEOL
+            let suffix = (tv.string.last?.isNewline == true ? eol : eol + eol) + "[^\(n)]: \(note)" + eol
             replace(NSRange(location: end, length: 0), with: suffix, select: NSRange(location: end, length: 0))
         }
     }

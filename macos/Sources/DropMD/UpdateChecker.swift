@@ -164,7 +164,7 @@ final class UpdateChecker: ObservableObject {
     }
 
     private var downloadTask: Task<Void, Never>?
-    private var replaceScheduledAt: Date?
+    private var replaceProcess: Process?
 
     /// 发布安装包的 GitHub 仓库（Info.plist 中的 DropMDUpdateRepository，格式 owner/repo）
     static var repository: String? {
@@ -289,13 +289,13 @@ final class UpdateChecker: ObservableObject {
                 var reason = String(localized: "DropMD 所在的位置不能写入，无法自动替换。")
                 if let staged {
                     state = .installing
+                    stopReplaceScript()   // 旧的替换脚本还在等：别让它拿到复制了一半的新版本，或超时时删掉它
                     let expected = release.version?.description
                     do {
                         try await Task.detached {
                             try AppUpdateInstaller.stage(package: file, to: staged, bundleID: Bundle.main.bundleIdentifier, version: expected)
                         }.value
                         try? FileManager.default.removeItem(at: file)
-                        replaceScheduledAt = nil
                         state = .readyToRestart
                         return
                     } catch AppUpdateInstaller.InstallError.badPackage {
@@ -347,18 +347,22 @@ final class UpdateChecker: ObservableObject {
             state = .failed(String(localized: "新版本文件不见了，请重新下载。"))
             return
         }
-        // 替换脚本只启动一次：取消退出后再点“重新启动”，120 秒内不再重复拉起；超过 120 秒脚本已超时退出，允许重新调度
-        if replaceScheduledAt.map({ Date().timeIntervalSince($0) >= 120 }) ?? true {
-            do {
-                try AppUpdateInstaller.replaceAfterExit(pid: ProcessInfo.processInfo.processIdentifier,
-                                                        app: Self.appURL, staged: staged, relaunch: true)
-                replaceScheduledAt = Date()
-            } catch {
-                state = .failed(String(localized: "无法启动更新：\(error.localizedDescription)"))
-                return
-            }
+        // 替换脚本同时只能有一个：取消退出后再点“重新启动”，先停掉上一个再重新拉起（上一个可能快到 2 分钟要放弃了）。
+        // 本 App 还没退出时它只在等待，停掉不会留下半换的 App
+        stopReplaceScript()
+        do {
+            replaceProcess = try AppUpdateInstaller.replaceAfterExit(pid: ProcessInfo.processInfo.processIdentifier,
+                                                                     app: Self.appURL, staged: staged, relaunch: true)
+        } catch {
+            state = .failed(String(localized: "无法启动更新：\(error.localizedDescription)"))
+            return
         }
         NSApp.terminate(nil)
+    }
+
+    private func stopReplaceScript() {
+        if let p = replaceProcess, p.isRunning { p.terminate(); p.waitUntilExit() }
+        replaceProcess = nil
     }
 
     /// 只清理更新器的暂存内容；放到「下载」让用户手动安装的文件不再清理。

@@ -122,6 +122,7 @@ MainActor.assumeIsolated {
         var damaged = Data(String(repeating: "中文内容第二行，", count: 20).utf8)
         damaged[30] = 0xFF
         check("损坏的 UTF-8 不打开", (try? MarkdownDocument(data: damaged)) == nil ? "不打开" : "打开了", "不打开")
+        check("UTF-32 小端带 BOM 不当成 UTF-16", MarkdownDocument.decode(Data([0xFF, 0xFE, 0, 0, 0x48, 0, 0, 0, 0x69, 0, 0, 0])), "Hi")
         check("损坏的 UTF-8 快速查看能看", MarkdownDocument.decode(damaged).contains("第二行") ? "能看" : "乱码", "能看")
         check("正常 GB18030 不算损坏", (try? MarkdownDocument(data: String(repeating: "中文内容第二行，", count: 20).data(using: gb)!).text.hasPrefix("中文")) == true ? "能开" : "打不开", "能开")
         check("正常 Latin-1 不算损坏", (try? MarkdownDocument(data: "café déjà vu\n".data(using: .isoLatin1)!).text.hasPrefix("caf")) == true ? "能开" : "打不开", "能开")
@@ -673,6 +674,27 @@ MainActor.assumeIsolated {
         check("粘贴半对外框标签：标签仍是一对", "\(saved.components(separatedBy: "<div").count - 1) \(saved.components(separatedBy: "</div>").count - 1)", "1 1")
         let reopened = makeView(saved)
         check("粘贴半对外框标签：重新打开不显示标签", "\(reopened.string.contains("div"))", "false")
+    }
+    // 外框标签旁边：整段替换不吞掉结尾标签；整个外框贴到一段中间不丢开头标签；只改格式不拦
+    do {
+        let src = "<div lang=\"ja\">\n\n一\n\n二\n\n</div>\n\n三\n"
+        let tv = makeView(src); let ns = tv.string as NSString
+        tv.setSelectedRange(ns.paragraphRange(for: ns.range(of: "二")))
+        tv.insertText("新", replacementRange: NSRange(location: NSNotFound, length: 0))
+        check("外框结尾标签前整段替换被拦下", MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src), src)
+        let s1 = "Before\n\n<div align=\"center\">\n\nInside\n\n</div>\n"
+        let v1 = makeView(s1)
+        check("选到外框标签前的换行可以加粗", "\(v1.shouldChangeText(in: NSRange(location: 2, length: 5), replacementString: nil))", "true")
+        check("外框标签前整段换成 Windows 换行结尾的文字照常", "\(v1.shouldChangeText(in: NSRange(location: 0, length: 7), replacementString: "X\r\n"))", "true")
+        check("外框标签前删掉换行仍拦下", "\(v1.shouldChangeText(in: NSRange(location: 2, length: 5), replacementString: ""))", "false")
+        let s3 = "<div lang=\"ja\">\n\n一\n\n</div>\n"
+        let from = makeView(s3)
+        let board = NSPasteboard(name: NSPasteboard.Name("DropMDTest6-\(ProcessInfo.processInfo.processIdentifier)"))
+        from.selectAll(nil); board.clearContents(); _ = from.writeSelection(to: board, types: from.writablePasteboardTypes)
+        let to = makeView("Hello\n"); to.setSelectedRange(NSRange(location: 3, length: 0)); _ = to.readSelection(from: board)
+        board.releaseGlobally()
+        let pastedMD = MarkdownCodec.serialize(RichBridge.blocks(from: to.textStorage!), preserving: "Hello\n")
+        check("整个外框贴到一段中间：两个标签都在", "\(pastedMD.contains("<div lang=\"ja\">")) \(pastedMD.contains("</div>")) \(pastedMD.contains("Hel"))", "true true true")
     }
     // 复制粘贴行内 HTML（&nbsp;、<a href>）：副本保存时不被当成重复丢掉
     do {

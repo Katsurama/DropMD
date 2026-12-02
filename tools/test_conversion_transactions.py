@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import quote
 
-from dropmd import converters as conv, hq, netguard
+from dropmd import converters as conv, hq, netguard, xiaomi
 from dropmd.errors import ConversionError
 
 
@@ -56,6 +56,14 @@ class ConversionTransactions(unittest.TestCase):
         self.assertNotIn("-->g", out)
         multi = conv._save_images("![line1\n\nline2](data:image/png;base64,)", self.root / "media")
         self.assertNotIn("\n", multi)
+
+    def test_xiaomi_table_keeps_text_between_and_after_tables(self):
+        self.assertIn("Note after table", xiaomi._table("<fcel>A<fcel>B<nl>Note after table<nl>"))
+        out = xiaomi._table("<fcel>A<nl>Caption<nl><fcel>B<nl>")
+        self.assertEqual(out.count("| --- |"), 2)
+        self.assertLess(out.index("A"), out.index("Caption"))
+        self.assertLess(out.index("Caption"), out.index("B"))
+        self.assertIn("Note 2", xiaomi._table("<fcel>A<nl>Note 1<nl>Note 2<fcel>B<nl>"))
 
     def test_part_file_directory_and_symlink_are_not_temporary(self):
         self.part.write_text("keep file")

@@ -232,10 +232,12 @@ extension EditorController {
             let output: String
             if insertionOnly {
                 let before = (tv.string as NSString).substring(to: writeRange.location)
-                let prefix = before.isEmpty ? "" : before.hasSuffix("\n\n") ? "" : before.hasSuffix("\n") ? "\n" : "\n\n"
-                output = prefix + markdown + "\n"
+                let eol = sourceEOL
+                let prefix = before.isEmpty ? "" : String(repeating: eol, count: 2 - Self.trailingNewlines(before))
+                output = prefix + inSourceEOL(markdown) + eol
             } else {
-                output = (target.isFullDocument && !markdown.hasSuffix("\n")) ? markdown + "\n" : markdown
+                let text = inSourceEOL(markdown)
+                output = (target.isFullDocument && text.last?.isNewline != true) ? text + sourceEOL : text
             }
             replace(writeRange, with: output)
         }

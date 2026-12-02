@@ -38,13 +38,15 @@ enum AppUpdateInstaller {
     /// 启动一个后台脚本：等进程 pid 退出后，用 staged 替换 app，再重新打开。
     /// 2 分钟内退出才重新打开（用户取消退出、稍后再退出时，只替换不打开）。
     /// 替换失败时恢复旧版本。
-    static func replaceAfterExit(pid: Int32, app: URL, staged: URL, relaunch: Bool) throws {
+    @discardableResult
+    static func replaceAfterExit(pid: Int32, app: URL, staged: URL, relaunch: Bool) throws -> Process {
         let script = """
         pid="$1"; app="$2"; new="$3"; relaunch="$4"; n=0
         while kill -0 "$pid" 2>/dev/null; do
           if [ "$n" -ge 240 ]; then rm -rf "$new"; exit 0; fi
           sleep 0.5; n=$((n+1))
         done
+        [ -d "$new" ] || exit 0
         rm -rf "$app.old"
         if mv "$app" "$app.old" && mv "$new" "$app"; then
           rm -rf "$app.old"
@@ -61,6 +63,7 @@ enum AppUpdateInstaller {
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         try p.run()
+        return p
     }
 
     private static func run(_ path: String, _ args: [String]) throws {

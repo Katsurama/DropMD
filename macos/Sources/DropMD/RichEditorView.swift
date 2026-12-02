@@ -301,6 +301,7 @@ struct RichTextEditor: NSViewRepresentable {
             MainActor.assumeIsolated {
                 parent.controller.richTextEdited = false
                 parent.controller.richMarkdown = md
+                parent.controller.noteFlushed(md)
                 if let tv = tv as? RichTextView, tv.baseURL != parent.baseURL { reload(tv) }
                 parent.controller.syncSourceMark()
             }

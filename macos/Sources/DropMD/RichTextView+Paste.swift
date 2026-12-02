@@ -270,6 +270,7 @@ extension RichTextView {
         guard let data = pboard.data(forType: type),
               let s = try? NSKeyedUnarchiver.unarchivedObject(ofClasses: classes, from: data) as? NSAttributedString else { return false }
         let pasted = NSMutableAttributedString(attributedString: RichBridge.restoringAttachments(s, baseURL: baseURL))
+        Self.stripOrphanContainerTags(pasted)
         let dest = paragraphAttributes(paragraphRange(at: selectedRange().location))
         if !pasted.string.contains("\n") || RichBridge.tableBlock(of: dest) != nil || dest[DMKey.summary] != nil {
             // 一行里的字、或贴进表格单元格、折叠块标题行：用目标这一段的格式和字号，不把这一段（或整张表、折叠块）拆开
@@ -280,10 +281,16 @@ extension RichTextView {
             // 多段贴进代码块：都当作这一块的代码（纯文字），不保留别的语言、块编号，否则这一块被拆开
             var text = ""
             pasted.enumerateAttributes(in: NSRange(location: 0, length: pasted.length)) { a, r, _ in
+                guard a[DMKey.htmlHidden] == nil else { return }   // 看不见的外框标签不当一行代码
                 text += (a[DMKey.math] as? String) ?? (pasted.string as NSString).substring(with: r).replacingOccurrences(of: "\u{FFFC}", with: "")
             }
             replace(selectedRange(), with: codeText(text, to: dest))
             return true
+        }
+        // 贴进来的以看不见的外框标签开头、又贴在一段中间：先断开这一段，否则前半段的字并进标签那一段，看不见、保存时标签也丢了
+        if pasted.length > 0, pasted.attribute(DMKey.htmlHidden, at: 0, effectiveRange: nil) != nil,
+           selectedRange().location > paragraphRange(at: selectedRange().location).location {
+            pasted.insert(NSAttributedString(string: "\n", attributes: dest), at: 0)
         }
         if dest[DMKey.inDetails] != nil {
             // 多段贴进折叠块：没有折叠块标记的段落补上，否则保存时折叠块在这里提前结束
@@ -300,7 +307,6 @@ extension RichTextView {
             // 贴到折叠块外：只保留剪贴板里自带完整折叠块（有标题行）的内容，游离的折叠块标记和缩进全部去掉
             Self.stripOrphanDetails(pasted)
         }
-        Self.stripOrphanContainerTags(pasted)
         // 引用、原样内容的块编号是复制来源那里的：每段换一个新编号（复制来的两段仍是两段，也不和文中别的块重号）；
         // 只有一段、贴进同一种块的中间时，用目标那一块的编号，不把它切开
         let all = NSRange(location: 0, length: pasted.length)

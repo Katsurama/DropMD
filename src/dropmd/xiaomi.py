@@ -26,6 +26,7 @@ _PROMPT = (
 )
 _MAX_TOKENS = 4096
 _MAX_WIDTH = 2200  # 与官方服务相同：150 dpi，宽度不超过 2200
+_MAX_PIXELS = 2200 * 3200  # 一页最多约 700 万像素（A4 在 150 dpi 约 1240 × 1754）
 
 _TAG = re.compile(r"<(fcel|ecel|lcel|ucel|xcel|nl)>")
 # 模型有时在 \(…\) 外面再包一层 $，要一起去掉
@@ -48,10 +49,13 @@ def _table(block: str) -> str:
         if tag == "nl":
             if row:
                 rows.append(row)
+            elif after.strip():   # 表后的文字后面又一个换行：先把这段文字（和前面的表）输出，别被下一段盖掉
+                done += [_rows(rows), after.strip()] if rows else [after.strip()]
+                rows = []
             row, after = [], text
             continue
-        if after.strip() and rows:   # 表后有文字又开始新的表：前一张表和这段文字先输出
-            done += [_rows(rows), after.strip()]
+        if after.strip():   # 表后有文字又开始新的表：前一张表（如果还有）和这段文字先输出
+            done += [_rows(rows), after.strip()] if rows else [after.strip()]
             rows = []
         after = ""
         if tag == "fcel":
@@ -138,7 +142,11 @@ def convert_pdf(src: Path, dst: Path, on_page=None) -> str:
             page = pdf[i]
             if page.get_width() <= 0 or page.get_height() <= 0:
                 continue   # 坏掉的空页面：跳过，别让整份失败
-            image = page.render(scale=min(150 / 72, _MAX_WIDTH / page.get_width())).to_pil().convert("RGB")
+            # 宽度不超过 2200，总像素也有上限：长截图那种很高的页面不渲染成超大图
+            scale = min(150 / 72, _MAX_WIDTH / page.get_width(), (_MAX_PIXELS / (page.get_width() * page.get_height())) ** 0.5)
+            if page.get_width() * scale < 1 or page.get_height() * scale < 1:
+                continue   # 细到不足一个像素的页面：没有能识别的内容
+            image = page.render(scale=scale).to_pil().convert("RGB")
             text, full = _read_page(image)
             pages.append(clean(text))
             if full:
