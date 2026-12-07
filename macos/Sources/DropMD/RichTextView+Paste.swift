@@ -370,9 +370,10 @@ extension RichTextView {
 
     /// 在公式块旁粘贴或替换公式块：按正文段落插入纯文本，保留折叠块归属
     private func pasteNextToMath(_ text: String, sel: NSRange, destPara: NSRange, dest: [NSAttributedString.Key: Any]) -> Bool {
-        var plain = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        // 空行只是段与段的分隔，不另成一段（否则保存成 &nbsp;）
+        let plain = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n").joined(separator: "\n")
         let hadContent = !plain.isEmpty
-        if plain.hasSuffix("\n") { plain.removeLast() }
         let bodyAttrs = RichStyle.typingAttributes(for: .body, inDetails: dest[DMKey.inDetails] != nil)
         let ns = string as NSString
         if sel.length > 0 {

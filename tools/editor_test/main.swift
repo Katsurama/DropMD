@@ -3553,6 +3553,9 @@ do {
         check("公式后粘贴多行",
               "\(p0Str)|\(isBodyParagraph(tvAfter, substring: "粘贴甲"))|\(isBodyParagraph(tvAfter, substring: "粘贴乙"))|\(md(tvAfter))",
               "\u{FFFC}|true|true|$$\nx^2\n$$\n\n粘贴甲\n\n粘贴乙\n")
+        let tvBlank = makeView("$$\nx^2\n$$\n")
+        pastePlain(tvBlank, "粘贴甲\n\n粘贴乙\n", at: NSRange(location: 1, length: 0))
+        check("公式后粘贴带空行的多段不多出空段", md(tvBlank), "$$\nx^2\n$$\n\n粘贴甲\n\n粘贴乙\n")
 
         // 2) 光标在公式块前：多行纯文本粘贴
         let tvBefore = makeView("$$\nx^2\n$$\n")
