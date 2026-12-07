@@ -3480,6 +3480,33 @@ do {
         tv.replace(NSRange(location: at, length: 0), with: s)
         check("识字插入位置 \(src.prefix(8).replacingOccurrences(of: "\n", with: " "))", md(tv), want)
     }
+    // 多段内容贴进 YAML、原样 HTML 块：当这一块的纯文字，块不被拆开
+    for (dst, want) in [
+        ("---\ntitle: a\n---\n\n正文\n", "-标题\n段落 粗\n项\n--\ntitle: a\n---\n\n正文\n"),
+        ("<table>\n<tr><td>x</td></tr>\n</table>\n\n正文\n", "<标题\n段落 粗\n项\ntable>\n<tr><td>x</td></tr>\n</table>\n\n正文\n"),
+    ] {
+        let from = makeView("# 标题\n\n段落 **粗**\n\n- 项\n")
+        let board = NSPasteboard(name: NSPasteboard.Name("DropMDTestRaw-\(ProcessInfo.processInfo.processIdentifier)"))
+        board.clearContents()
+        from.setSelectedRange(NSRange(location: 0, length: (from.string as NSString).length))
+        _ = from.writeSelection(to: board, types: from.writablePasteboardTypes)
+        let tv = makeView(dst)
+        tv.setSelectedRange(NSRange(location: 1, length: 0))
+        _ = tv.readSelection(from: board)
+        board.releaseGlobally()
+        check("多段贴进原样块 \(dst.prefix(3))", md(tv), want)
+    }
+    // 公式块前后贴多行文字：公式和贴进来的字都在
+    for at in [0, 1] {
+        let tv = makeView("$$\nx^2\n$$\n\n正文\n")
+        let board = NSPasteboard(name: NSPasteboard.Name("DropMDTestMath-\(ProcessInfo.processInfo.processIdentifier)"))
+        board.clearContents(); board.setString("a\nb", forType: .string)
+        tv.setSelectedRange(NSRange(location: at, length: 0))
+        _ = tv.readSelection(from: board)
+        board.releaseGlobally()
+        let out = md(tv)
+        check("公式块旁贴多行 \(at)", "\(out.contains("$$\nx^2\n$$")) \(out.contains("a")) \(out.contains("b"))", "true true true")
+    }
     // 双页光标对位：CRLF 换行和 LF 一样算
     for eol in ["\n", "\r\n"] {
         let name = eol == "\n" ? "LF" : "CRLF"

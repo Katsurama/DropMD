@@ -141,15 +141,12 @@ struct RichTextEditor: NSViewRepresentable {
         init(_ parent: RichTextEditor) { self.parent = parent }
 
         private var reloadWork: DispatchWorkItem?
-        private var forceReload = false
         var scrollObserver: NSObjectProtocol?
         var remoteImageObserver: NSObjectProtocol?
         private var textBeforeWritingTools: String?
 
-        /// force：文字没变也重新排版（在线图片下载完成）
-        func scheduleReload(_ tv: RichTextView, force: Bool = false) {
+        func scheduleReload(_ tv: RichTextView) {
             reloadWork?.cancel()
-            forceReload = forceReload || force
             let item = DispatchWorkItem { [weak self, weak tv] in
                 guard let self, let tv else { return }
                 MainActor.assumeIsolated { self.reload(tv) }
@@ -191,9 +188,7 @@ struct RichTextEditor: NSViewRepresentable {
             guard pendingView == nil, !tv.hasMarkedText(), let storage = tv.textStorage else { return }
             let text = parent.text
             let textChanged = text != lastMarkdown
-            let force = forceReload
-            forceReload = false
-            guard textChanged || force || tv.baseURL != parent.baseURL || storage.length == 0 else { return }
+            guard textChanged || tv.baseURL != parent.baseURL || storage.length == 0 else { return }
             lastMarkdown = text
             tv.baseURL = parent.baseURL
             let clip = tv.enclosingScrollView?.contentView
@@ -414,8 +409,7 @@ extension RichTextEditor.Coordinator: NSEditor {
             parent.controller.richTextEdited = false
             // 屏幕上马上换回文档里的内容：文档没变时界面不会再来刷新
             if let tv {
-                forceReload = true
-                reload(tv)
+                reload(tv)   // 上面清了 lastMarkdown，文档没变也会重新载入
             }
         }
     }

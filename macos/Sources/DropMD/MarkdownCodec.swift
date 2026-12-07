@@ -632,19 +632,6 @@ enum MarkdownCodec {
                 j += 1
                 continue
             }
-            // 代码块后面紧跟不缩进的正文：列表到这里结束（代码块后面不能续行）
-            if chunkStart == nil, !out.isEmpty, w == 0 {
-                let rest = parseWithSource(lines[j...].joined(separator: "\n"))
-                let baseBlock = blockOffset + out.count
-                let baseLine = lineOffset + j
-                out += rest.blocks
-                for g in rest.groups {
-                    outGroups.append(SourceGroup(
-                        blocks: (g.blocks.lowerBound + baseBlock)..<(g.blocks.upperBound + baseBlock),
-                        lines: (g.lines.lowerBound + baseLine)..<(g.lines.upperBound + baseLine)))
-                }
-                return (out, outGroups)
-            }
             return nil
         }
         return flush() ? (out, outGroups) : nil

@@ -29,14 +29,8 @@ enum RichBridge {
                     var nextFrom = min(from + 1, g.lines.upperBound)
                     if idx + 1 >= g.blocks.count {
                         nextFrom = g.lines.upperBound
-                    } else if l.kind == .quote {
-                        // 引用每一行（包括不带 > 的续行：> a、b、c、> d）各是一块：一块对一行
-                    } else if from + 1 < g.lines.upperBound {
-                        for k in (from + 1)..<g.lines.upperBound
-                        where parsed.lines[k].range(of: #"^[ \t]*([-*+]|\d{1,9}[.)])(?:[ \t]|$)"#, options: .regularExpression) != nil {
-                            nextFrom = k; break
-                        }
-                    } else {
+                    } else if l.kind != .quote {
+                        // 引用每一行（包括不带 > 的续行：> a、b、c、> d）各是一块：一块对一行；列表每项本来就单独一组，到不了这里
                         nextFrom = g.lines.upperBound
                     }
                     subStart = min(from, max(g.lines.lowerBound, g.lines.upperBound - 1))

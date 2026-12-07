@@ -338,10 +338,13 @@ extension RichTextView {
         return true
     }
 
-    /// 段落在代码块里（公式块不算）
+    /// 段落在代码块里（公式块不算），或在原样保存的块里（YAML、原样 HTML）：贴进来的都当这一块的纯文字
     private static func isCodeBlock(_ a: [NSAttributedString.Key: Any]) -> Bool {
-        guard case .code = RichBridge.kind(of: a) else { return false }
-        return a[DMKey.math] == nil
+        switch RichBridge.kind(of: a) {
+        case .code: return a[DMKey.math] == nil
+        case .raw: return true   // 公式块也算：贴进来的纯文字各成一段，公式不丢（按普通段落贴会丢字）
+        default: return false
+        }
     }
 
     /// 贴进代码块的纯文字：保留换行，每行都用目标段落的字体和段落属性（语言、块编号、列表归属、段落样式）
