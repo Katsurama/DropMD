@@ -69,13 +69,13 @@ let calls = [
     if (!DropMD.exportBody('<img srcset="https://example.com/a.png 1x" alt="高清图">').includes('https://example.com/a.png')) throw new Error('导出时远程 srcset 丢了');
     return true
     """,
-    // B1：DropMD.exportBody 保留原始 HTML（由导出外壳的 CSP 拦截脚本执行）
+    // DropMD.exportBody 保留原始 HTML（由导出外壳的 CSP 拦截脚本执行）
     """
     const h = DropMD.exportBody('<img src=x onerror="document.body.dataset.xss=\\'1\\'"><script>document.body.dataset.xss=\\'2\\'</script><b>keep</b>');
     if (!h.includes('<b>keep</b>') || !h.includes('<script>') || !h.includes('onerror=')) throw new Error('exportBody 意外删掉了 HTML：' + h);
     return true
     """,
-    // B2：frontMatter 支持 CRLF、可选 U+FEFF 和内部反引号围栏
+    // frontMatter 支持 CRLF、可选 U+FEFF 和内部反引号围栏
     """
     for (const sample of [
         '---\\r\\ntitle: Hi\\r\\n---\\r\\n\\r\\nBody',
@@ -118,7 +118,7 @@ let calls = [
     }
     return true
     """,
-    // B3：math_inline 不越过 posMax、偶数反斜杠不转义、不跨越行内代码
+    // math_inline 不越过 posMax、偶数反斜杠不转义、不跨越行内代码
     """
     // 1. 偶数反斜杠不转义，奇数反斜杠才转义
     DropMD.render('$a\\\\\\\\$', '', 'en');
@@ -222,29 +222,29 @@ final class Runner: NSObject, WKNavigationDelegate {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/DropMD/EditorController+Export.swift")
         guard let source = try? String(contentsOf: exportFile, encoding: .utf8) else {
-            print("FAIL B1 找不到 EditorController+Export.swift：\(exportFile.path)")
+            print("FAIL 找不到 EditorController+Export.swift：\(exportFile.path)")
             return 1
         }
         guard source.contains("wrapExportHTML(") else {
-            print("FAIL B1 EditorController+Export.swift 缺少 wrapExportHTML 静态方法")
+            print("FAIL EditorController+Export.swift 缺少 wrapExportHTML 静态方法")
             return 1
         }
         let pattern = #"<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)">"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
               let range = Range(match.range(at: 1), in: source) else {
-            print("FAIL B1 EditorController+Export.swift 缺少 Content-Security-Policy meta 标签")
+            print("FAIL EditorController+Export.swift 缺少 Content-Security-Policy meta 标签")
             return 1
         }
         let csp = String(source[range])
         let required = ["default-src 'none'", "script-src 'none'", "object-src 'none'", "base-uri 'none'", "style-src 'unsafe-inline'", "font-src data:"]
         for req in required where !csp.contains(req) {
-            print("FAIL B1 CSP 缺少指令 \(req)：\(csp)")
+            print("FAIL CSP 缺少指令 \(req)：\(csp)")
             return 1
         }
         guard let imgDirective = csp.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { $0.hasPrefix("img-src ") }),
               imgDirective.contains("data:"), imgDirective.contains("https:"), imgDirective.contains("http:") else {
-            print("FAIL B1 CSP img-src 缺少 data:/https:/http:：\(csp)")
+            print("FAIL CSP img-src 缺少 data:/https:/http:：\(csp)")
             return 1
         }
 
@@ -289,10 +289,10 @@ final class Runner: NSObject, WKNavigationDelegate {
             return true
             """
             _ = try await wv.callAsyncJavaScript(verifyJS, arguments: [:], in: nil, contentWorld: .defaultClient)
-            print("ok   B1 导出 HTML CSP 校验通过")
+            print("ok   导出 HTML CSP 校验通过")
             return 0
         } catch {
-            print("FAIL B1 导出 HTML CSP 运行校验失败：", (error as NSError).userInfo["WKJavaScriptExceptionMessage"] ?? error)
+            print("FAIL 导出 HTML CSP 运行校验失败：", (error as NSError).userInfo["WKJavaScriptExceptionMessage"] ?? error)
             return 1
         }
     }

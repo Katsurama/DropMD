@@ -113,32 +113,9 @@ extension EditorController {
             guard let r = richView, let storage = r.textStorage,
                   NSMaxRange(target.range) <= storage.length,
                   (storage.string as NSString).substring(with: target.range) == translationSourceText else { return }
-            var attrs = target.range.location < storage.length
+            let attrs = RichStyle.plainTextLook(target.range.location < storage.length
                 ? storage.attributes(at: target.range.location, effectiveRange: nil)
-                : r.typingAttributes
-            // 选区开头是脚注编号、提示框标题、行内代码、图片、公式这类：它们的上标、粗体、等宽字体、底色不是文字样式，不沿用
-            let fromToken = [NSAttributedString.Key.attachment, DMKey.image, DMKey.math, DMKey.callout, DMKey.literal, DMKey.inlineCode, DMKey.htmlInline]
-                .contains { attrs[$0] != nil }
-            // 只沿用段落和文字样式：选区开头若是公式、图片、链接、HTML，带着它们的标记，整段译文保存时会变成那个公式或被丢掉
-            for key in [NSAttributedString.Key.attachment, .link, DMKey.math, DMKey.image, DMKey.imageID, DMKey.alt,
-                        DMKey.imageWidth, DMKey.imageHeight, DMKey.title, DMKey.link, DMKey.linkTitle, DMKey.htmlInline,
-                        DMKey.htmlInlineID, DMKey.callout, DMKey.literal, DMKey.inlineCode, DMKey.softBreak,
-                        DMKey.htmlRaw, DMKey.htmlBlockID, DMKey.htmlHidden] {
-                attrs[key] = nil
-            }
-            if (target.range.location < storage.length ? storage.attribute(DMKey.link, at: target.range.location, effectiveRange: nil) : nil) != nil {
-                // 链接的下划线不是文字自己的；用户给链接加的下划线（<u>）留着，显示和记号一致
-                attrs[.underlineStyle] = attrs[DMKey.underline] != nil ? NSUnderlineStyle.single.rawValue : nil
-                attrs[.underlineColor] = nil
-            }
-            if fromToken {
-                attrs[.superscript] = nil
-                if #available(macOS 15.2, *) { attrs[.writingToolsExclusion] = nil }
-                attrs[.font] = RichStyle.baseFont(for: RichBridge.kind(of: attrs))   // 标题、表头的粗体由下面 refreshInlineLook 补上
-            }
-            RichStyle.refreshInlineLook(&attrs)
-            // 译文是普通文字：不留链接、脚注的蓝色（公式没有文字颜色，也按正文配）
-            attrs[.foregroundColor] = RichStyle.textColor(for: RichBridge.kind(of: attrs))
+                : r.typingAttributes)
             r.replace(target.range, with: NSAttributedString(string: translated, attributes: attrs),
                       caret: target.range.location + (translated as NSString).length)
             r.refreshTypingAttributes()
@@ -227,10 +204,12 @@ extension EditorController {
             var writeRange = insertionOnly ? NSRange(location: NSMaxRange(sel), length: 0) : sel
             let blocks = MarkdownCodec.parse(markdown)
             var rendered = NSMutableAttributedString(attributedString: RichBridge.attributed(from: blocks, baseURL: baseURL))
-            if insertionOnly {
-                if writeRange.location > 0, !(storage.string as NSString).substring(to: writeRange.location).hasSuffix("\n") {
-                    rendered.insert(NSAttributedString(string: "\n", attributes: RichStyle.attributes(for: MDRun(), kind: .body)), at: 0)
-                }
+            if insertionOnly, storage.length > 0 {
+                // 插在选区所在的整段、整个表格、列表、引用之后，和图片识字一样，不从中间断开
+                let (at, lead) = r.imageTextInsertion("", after: NSRange(location: max(NSMaxRange(sel) - 1, sel.location), length: 0))
+                writeRange.location = at
+                if lead.attribute(DMKey.inDetails, at: lead.length - 1, effectiveRange: nil) != nil { RichBridge.markInDetails(rendered) }   // 留在折叠块里
+                rendered.insert(lead.attributedSubstring(from: NSRange(location: 0, length: lead.length - 1)), at: 0)   // 只要补在前一段末尾的换行
             } else if !target.isFullDocument {
                 // 只换选中的一部分：结果是表格、标题、列表这类整段内容时，和选区前后同一段的字分开，不并进同一段
                 let ns = storage.string as NSString
@@ -261,7 +240,7 @@ extension EditorController {
             r.refreshTypingAttributes()
             flushPendingEdits()
         } else if let sel = target.sourceSelection, let tv = textView, NSMaxRange(sel) <= (tv.string as NSString).length {
-            let writeRange = insertionOnly ? NSRange(location: NSMaxRange(sel), length: 0) : sel
+            let writeRange = insertionOnly ? NSRange(location: MarkdownCodec.blockEnd(in: tv.string, at: max(NSMaxRange(sel) - 1, sel.location)), length: 0) : sel
             let output: String
             if insertionOnly {
                 let before = (tv.string as NSString).substring(to: writeRange.location)

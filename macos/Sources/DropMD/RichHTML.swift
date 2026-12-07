@@ -222,8 +222,8 @@ enum RichHTML {
     private static func isPureMediaBlock(_ trimmed: String) -> Bool {
         // 允许仅由 <img ...>、<a ...>...</a>、<br>、&nbsp; 与空白组成的块
         var rest = trimmed
-        rest = rest.replacingOccurrences(of: #"(?is)<a\b[^>]*>\s*(?:<img\b[^>]*>\s*)+</a>"#, with: "", options: .regularExpression)
-        rest = rest.replacingOccurrences(of: #"(?i)<img\b[^>]*>"#, with: "", options: .regularExpression)
+        rest = rest.replacingOccurrences(of: #"(?is)<a\b[^>]*>\s*(?:"# + img + #"\s*)+</a>"#, with: "", options: .regularExpression)
+        rest = rest.replacingOccurrences(of: "(?i)" + img, with: "", options: .regularExpression)
         rest = rest.replacingOccurrences(of: #"(?i)<br\s*/?>"#, with: "", options: .regularExpression)
         rest = rest.replacingOccurrences(of: "&nbsp;", with: "")
         return rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && trimmed.range(of: #"(?i)<img\b"#, options: .regularExpression) != nil
@@ -447,24 +447,7 @@ enum RichHTML {
     // MARK: - 属性与实体解析工具
 
     static func parseAttributes(_ tag: String) -> [String: String] {
-        var result: [String: String] = [:]
-        let ns = tag as NSString
-        let matches = attrRegex.matches(in: tag, options: [], range: NSRange(location: 0, length: ns.length))
-        for m in matches {
-            let key = ns.substring(with: m.range(at: 1)).lowercased()
-            let val: String
-            if m.range(at: 2).location != NSNotFound {
-                val = ns.substring(with: m.range(at: 2))
-            } else if m.range(at: 3).location != NSNotFound {
-                val = ns.substring(with: m.range(at: 3))
-            } else if m.range(at: 4).location != NSNotFound {
-                val = ns.substring(with: m.range(at: 4))
-            } else {
-                val = ""
-            }
-            result[key] = decodeEntities(val)
-        }
-        return result
+        HTMLExport.attributes(of: tag)
     }
 
     static func decodeEntities(_ text: String) -> String {
@@ -481,7 +464,8 @@ enum RichHTML {
         let imgRange = imgMatch.range
         let imgTag = ns.substring(with: imgRange)
         let imgNS = imgTag as NSString
-        let matches = attrRegex.matches(in: imgTag, options: [], range: NSRange(location: 0, length: imgNS.length))
+        let plain = HTMLExport.closingSlashRemoved(imgTag)   // 和原标签等长：位置照用
+        let matches = HTMLExport.attributePattern.matches(in: plain, options: [], range: NSRange(location: 0, length: imgNS.length))
         let updatedImg: String
         if let altMatch = matches.first(where: { imgNS.substring(with: $0.range(at: 1)).lowercased() == "alt" }) {
             updatedImg = imgNS.replacingCharacters(in: altMatch.range, with: "alt=\"\(escaped)\"")
@@ -525,13 +509,10 @@ enum RichHTML {
     private static let openDivPrefixRegex = try! NSRegularExpression(pattern: #"^<div\b[^>]*>"#, options: .caseInsensitive)
     private static let openPPrefixRegex = try! NSRegularExpression(pattern: #"^<p\b[^>]*>"#, options: .caseInsensitive)
     private static let openAnchorRegex = try! NSRegularExpression(pattern: #"^<a\b[^>]*>$"#, options: .caseInsensitive)
-    private static let imgTagRegex = try! NSRegularExpression(pattern: #"^<img\b[^>]*>$"#, options: .caseInsensitive)
-    private static let imgTagRegexGlobal = try! NSRegularExpression(pattern: #"<img\b[^>]*>"#, options: .caseInsensitive)
-    private static let inlineMediaRegex = try! NSRegularExpression(pattern: #"<a\b[^>]*>\s*<img\b[^>]*>\s*</a>|<img\b[^>]*>"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let img = HTMLExport.imgTagPattern
+    private static let imgTagRegex = try! NSRegularExpression(pattern: "^\(img)$", options: .caseInsensitive)
+    private static let imgTagRegexGlobal = try! NSRegularExpression(pattern: img, options: .caseInsensitive)
+    private static let inlineMediaRegex = try! NSRegularExpression(pattern: #"<a\b[^>]*>\s*"# + img + #"\s*</a>|"# + img, options: [.caseInsensitive, .dotMatchesLineSeparators])
     private static let paragraphBlockRegex = try! NSRegularExpression(pattern: #"(<p\b[^>]*>)([\s\S]*?)</p>"#, options: .caseInsensitive)
-    private static let htmlTokenRegex = try! NSRegularExpression(pattern: #"<[^>]+>"#, options: [])
-    private static let attrRegex = try! NSRegularExpression(
-        pattern: #"([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#,
-        options: []
-    )
+    private static let htmlTokenRegex = try! NSRegularExpression(pattern: #"<(?:[^<>"']|"[^"]*"|'[^']*')+>"#, options: [])   // 属性值里的 > 不算标签结尾
 }

@@ -919,6 +919,13 @@ enum RichBridge {
             if a[DMKey.softBreak] != nil { text = text.replacingOccurrences(of: " ", with: "\n") }
             out.append(makeRun(text: text, attributes: a))
         }
+        // 原样写着 [!NOTE] 的一行字（引用中间那行）不是提示框标题：和读入时一样拆成两段，保存时不另起一段引用
+        if !calloutDone, out.count == 1, out[0].literal, MDCallout(header: out[0].text) != nil {
+            var rest = out[0]
+            rest.text = String(rest.text.dropFirst(2))
+            out[0].text = "[!"
+            out.append(rest)
+        }
         return out
     }
 

@@ -118,7 +118,16 @@ enum MarkdownCodec {
     /// 公式块（$$…$$ 或 \\[…\\]），在段落模型里是原样内容
     static func isMathBlock(_ text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let first = (t.split(maxSplits: 1, whereSeparator: \.isNewline).first.map(String.init) ?? t).trimmingCharacters(in: .whitespaces)
         return t.count >= 5 && (t.hasPrefix("$$") && t.hasSuffix("$$") || t.hasPrefix("\\[") && t.hasSuffix("\\]"))
+            && mathOpening(first) != false
+    }
+
+    /// 以 $$ 或 \[ 开头的一行：true 本行就收尾的公式块，nil 公式块到后面的行才收尾，false 收尾后还有字（行内公式，是段落）
+    static func mathOpening(_ trimmed: String) -> Bool? {
+        let rest = trimmed.dropFirst(2)
+        guard let r = rest.range(of: trimmed.hasPrefix("$$") ? "$$" : "\\]") else { return nil }
+        return r.upperBound == rest.endIndex
     }
 
     static func parse(_ source: String) -> [MDBlock] {
@@ -278,10 +287,13 @@ enum MarkdownCodec {
                 } else {
                     // 上一块也是引用：两段之间原文有空行（否则会在上面的循环里连成一段）
                     var newBlock: Bool = { if case .line(let l)? = blocks.last { return l.kind == .quote }; return false }()
-                    for content in contents {
-                        // 提示框的标题行原样保存，不能转义成 \[!NOTE\]
-                        let runs = MDCallout(header: content) != nil
-                            ? [MDRun(text: content.trimmingCharacters(in: .whitespaces), literal: true)] : parseInline(content)
+                    for (k, content) in contents.enumerated() {
+                        // 提示框的标题行（只认引用的第一行）原样保存，不能转义成 \[!NOTE\]
+                        let header = content.trimmingCharacters(in: .whitespaces)
+                        let runs = MDCallout(header: content) == nil ? parseInline(content)
+                            : k == 0 ? [MDRun(text: header, literal: true)]
+                            // 引用中间一行写的 [!NOTE] 是普通文字：拆成两段原样文字，显示和保存时都不当提示框标题
+                            : [MDRun(text: "[!", literal: true), MDRun(text: String(header.dropFirst(2)), literal: true)]
                         blocks.append(.line(MDLine(kind: .quote, runs: runs, quoteStart: newBlock)))
                         newBlock = false
                     }
@@ -380,10 +392,10 @@ enum MarkdownCodec {
                 blocks.append(.raw(body.joined(separator: "\n")))
                 continue
             }
-            if trimmed.hasPrefix("$$") {
+            if trimmed.hasPrefix("$$"), let opening = Optional(mathOpening(trimmed)), opening != false {
                 indents = []
                 var body = [line]
-                let closed = trimmed.count > 2 && trimmed.hasSuffix("$$")
+                let closed = opening == true
                 i += 1
                 if !closed {
                     while i < lines.count {
@@ -397,7 +409,7 @@ enum MarkdownCodec {
                 continue
             }
             // \[ … \]（ChatGPT 等常用的公式块）：找得到 \] 才算，原样保存
-            if trimmed.hasPrefix("\\["), let end = mathBracketEnd(lines, i) {
+            if trimmed.hasPrefix("\\["), mathOpening(trimmed) != false, let end = mathBracketEnd(lines, i) {
                 indents = []
                 blocks.append(.raw(lines[i...end].joined(separator: "\n")))
                 i = end + 1
@@ -804,6 +816,26 @@ enum MarkdownCodec {
         return t.count >= fence.count && t.allSatisfy { $0 == fence.mark }
     }
 
+    /// 第 offset 个 UTF-16 位置所在的整块（段落、表格、列表、引用、代码块）结束处：其后第一个不在代码块里的空行的开头，没有就是文末
+    static func blockEnd(in text: String, at offset: Int) -> Int {
+        let ns = text as NSString
+        var loc = 0
+        var fence: Fence?
+        while loc < ns.length {
+            let r = ns.lineRange(for: NSRange(location: loc, length: 0))
+            let line = ns.substring(with: r).trimmingCharacters(in: .newlines)
+            if let f = fence {
+                if isFenceClosing(line, f) { fence = nil }
+            } else if isBlank(line) {
+                if r.location >= offset { return r.location }
+            } else if let f = fenceOpening(line) {
+                fence = f
+            }
+            loc = NSMaxRange(r)
+        }
+        return ns.length
+    }
+
     private static func isBlank(_ line: String) -> Bool {
         line.trimmingCharacters(in: .whitespaces).isEmpty
     }
@@ -836,7 +868,7 @@ enum MarkdownCodec {
     static func startsBlock(_ line: String) -> Bool {
         fenceOpening(line) != nil || groups(headingPattern, line) != nil || groups(rulePattern, line) != nil
             || groups(quotePattern, line) != nil || groups(listPattern, line) != nil || isRawStart(line)
-            || line.trimmingCharacters(in: .whitespaces).hasPrefix("$$")
+            || { let t = line.trimmingCharacters(in: .whitespaces); return t.hasPrefix("$$") && mathOpening(t) != false }()
     }
 
     private static func indentWidth(_ s: String) -> Int {

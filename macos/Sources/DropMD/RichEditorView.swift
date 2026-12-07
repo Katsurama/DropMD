@@ -127,8 +127,10 @@ struct RichTextEditor: NSViewRepresentable {
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
         if let o = coordinator.scrollObserver { NotificationCenter.default.removeObserver(o) }
         if let o = coordinator.remoteImageObserver { NotificationCenter.default.removeObserver(o) }
-        // 关闭窗口前，把尚未写回的修改写回文档
-        DispatchQueue.main.async { coordinator.flush() }
+        // 关闭窗口前，把尚未写回的修改写回文档；pendingView 是弱引用，留住视图到写回完，否则视图先释放就丢改动
+        coordinator.reloadWork?.cancel()
+        let view = scroll.documentView
+        DispatchQueue.main.async { withExtendedLifetime(view) { coordinator.flush() } }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -143,7 +145,7 @@ struct RichTextEditor: NSViewRepresentable {
 
         init(_ parent: RichTextEditor) { self.parent = parent }
 
-        private var reloadWork: DispatchWorkItem?
+        fileprivate var reloadWork: DispatchWorkItem?
         var scrollObserver: NSObjectProtocol?
         var remoteImageObserver: NSObjectProtocol?
         private var textBeforeWritingTools: String?

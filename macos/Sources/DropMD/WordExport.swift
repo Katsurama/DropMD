@@ -111,6 +111,27 @@ enum WordExport {
     }
     local img_count = 0
 
+    -- 文中的 <img> 标签由 Swift 解析（和编辑器、导出 HTML 同一份），这里只按编号取它的属性
+    local html_imgs = {}
+    do
+      local p = os.getenv("DROPMD_HTML_IMAGES")
+      local f = p and io.open(p, "rb")
+      if f then
+        html_imgs = pandoc.json.decode(f:read("a"), false) or {}
+        f:close()
+      end
+    end
+    local html_img_mark = '<img src="dropmd%-img:(%d+)">'
+
+    -- 代码、公式里写的 <img> 是字，换回原文
+    local function restore_html_images(el)
+      el.text = el.text:gsub(html_img_mark, function(n)
+        local m = html_imgs[tonumber(n)]
+        return m and m.orig
+      end)
+      return el
+    end
+
     local function url_decode(s)
       return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
     end
@@ -188,21 +209,16 @@ enum WordExport {
     end
 
     -- HTML 写的 <img>：Word 不认 HTML，转成普通图片，交给下面的 handle_image 嵌入（在线图片换成提示）
-    local function html_attr(tag, name)
-      local p = "%s" .. name .. "%s*=%s*"
-      return tag:match(p .. '"([^"]*)"') or tag:match(p .. "'([^']*)'") or tag:match(p .. "([^%s>\"']+)")
-    end
-
     local function html_images(text)
       local out = {}
       text = text:gsub("<!%-%-.-%-%->", "")   -- 注释里的 <img> 不算
-      for tag in text:gmatch("<[Ii][Mm][Gg]%s[^>]*>") do
-        tag = tag:gsub("%s*/>$", " >")   -- <img src=a.png/>：/ 不算地址的一部分
-        local src = html_attr(tag, "[Ss][Rr][Cc]")
+      for n in text:gmatch(html_img_mark) do
+        local m = html_imgs[tonumber(n)] or {}
+        local src = m.src
         if src and src ~= "" then
-          local alt = html_attr(tag, "[Aa][Ll][Tt]") or ""
+          local alt = m.alt or ""
           local kv = {}
-          local w, h = html_attr(tag, "[Ww][Ii][Dd][Tt][Hh]"), html_attr(tag, "[Hh][Ee][Ii][Gg][Hh][Tt]")
+          local w, h = m.width, m.height
           -- 纯数字按像素；带单位（%、px、cm 等）原样交给 Pandoc
           local function size(v) v = v:lower() return v:match("^[%d.]+$") and (v .. "px") or v end
           if w then table.insert(kv, {"width", size(w)}) end
@@ -337,10 +353,54 @@ enum WordExport {
     end
 
     return {
-      { RawBlock = handle_raw_block, RawInline = handle_raw_inline },
+      { RawBlock = handle_raw_block, RawInline = handle_raw_inline,
+        Code = restore_html_images, CodeBlock = restore_html_images, Math = restore_html_images },
       { Inlines = handle_inlines, Div = handle_div, Image = handle_image, Table = handle_table },
     }
     """#
+
+    /// 把行内 HTML 片段和 HTML 块里的 <img> 换成 <img src="dropmd-img:编号">，属性按编号另存：Lua 不用自己解析 HTML（属性值里的 >、&amp; 等）。
+    /// 在解析好的块上换：代码、链接标题、转义的 \<img 本来就不是 HTML，碰不到
+    static func htmlImagesMarked(_ blocks: [MDBlock]) -> ([MDBlock], [[String: String]]) {
+        var images: [[String: String]] = []
+        func mark(_ tag: String) -> String {
+            let a = HTMLExport.attributes(of: tag)
+            var item = ["orig": tag, "src": a["src"] ?? "", "alt": a["alt"] ?? ""]
+            item["width"] = a["width"]
+            item["height"] = a["height"]
+            images.append(item)
+            return "<img src=\"dropmd-img:\(images.count)\">"
+        }
+        func marked(_ runs: [MDRun]) -> [MDRun] {
+            runs.map { r in
+                guard r.literal, let t = HTMLExport.imgTags(in: r.text).first, t.range.length == (r.text as NSString).length else { return r }
+                var r = r
+                r.text = mark(r.text)
+                return r
+            }
+        }
+        let out = blocks.map { block -> MDBlock in
+            switch block {
+            case .line(var l):
+                l.runs = marked(l.runs)
+                return .line(l)
+            case .table(let grid, let align):
+                return .table(grid.map { $0.map(marked) }, align: align)
+            case .raw(let text):
+                // 没拆开的 <details> 由 Lua 当 Markdown 重读，里面的图片照原样交给它
+                let head = text.drop { $0.isWhitespace }.lowercased()
+                guard !head.hasPrefix("<details"), !head.hasPrefix("<summary") else { return block }
+                let tags = HTMLExport.imgTags(in: text)
+                let ns = NSMutableString(string: text)
+                let marks = tags.map { mark((text as NSString).substring(with: $0.range)) }
+                for (t, m) in zip(tags, marks).reversed() { ns.replaceCharacters(in: t.range, with: m) }
+                return .raw(ns as String)
+            default:
+                return block
+            }
+        }
+        return (out, images)
+    }
 
     private static func exportWithPandoc(_ pandoc: URL, markdown: String, to output: URL, base: URL?, tempDir: URL) throws {
         let inputURL = tempDir.appendingPathComponent("input.md")
@@ -348,8 +408,10 @@ enum WordExport {
         let dataDir = tempDir.appendingPathComponent("data", isDirectory: true)
         try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
         // 不传 preserving，避免直接返回原文导致紧贴段落的表格缺少空行；同时转换 Front Matter 与展开折叠块
-        let normalized = MarkdownCodec.serialize(prepareBlocks(MarkdownCodec.parse(markdown)))
-        try Data(normalized.utf8).write(to: inputURL)
+        let (blocks, images) = htmlImagesMarked(prepareBlocks(MarkdownCodec.parse(markdown)))
+        try Data(MarkdownCodec.serialize(blocks).utf8).write(to: inputURL)
+        let imagesURL = tempDir.appendingPathComponent("html_images.json")
+        try JSONSerialization.data(withJSONObject: images).write(to: imagesURL)
         try Data(pandocLuaFilter.utf8).write(to: filterURL)
 
         let fromFormat = [
@@ -392,6 +454,7 @@ enum WordExport {
         proc.currentDirectoryURL = tempDir
         var env = ProcessInfo.processInfo.environment
         env["DROPMD_PANDOC_FROM"] = fromFormat
+        env["DROPMD_HTML_IMAGES"] = imagesURL.path
         for c in MDCallout.allCases { env["DROPMD_CALLOUT_\(c.rawValue)"] = c.title }
         env["DROPMD_BLOCKED_IMAGE"] = String(localized: "在线图片未加载（隐私保护）")
         env["DROPMD_COLON"] = String(localized: "：")

@@ -391,8 +391,17 @@ private struct InlineParser {
         guard j < hi, c[j].isASCII, c[j].isLetter else { return nil }
         while j < hi, c[j].isASCII, c[j].isLetter || c[j].isNumber || c[j] == "-" { j += 1 }
         guard j < hi, c[j] == ">" || c[j] == "/" || c[j].isWhitespace else { return nil }
-        guard let close = find(">", from: j, hi), !c[j..<close].contains("<") else { return nil }
-        return close + 1
+        // 引号里的 < > 是属性值的一部分（<img alt="a > b">）
+        var quote: Character?
+        while j < hi {
+            let ch = c[j]
+            if let q = quote { if ch == q { quote = nil } }
+            else if ch == "\"" || ch == "'" { quote = ch }
+            else if ch == ">" { return j + 1 }
+            else if ch == "<" { return nil }
+            j += 1
+        }
+        return nil
     }
 
     /// [^标签] 的结束位置（不含）

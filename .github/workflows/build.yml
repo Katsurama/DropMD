@@ -110,6 +110,10 @@ jobs:
       - name: 构建 SwiftUI 界面并组装 DropMD.app
         run: macos/build_app.sh
 
+      - name: 检查程序里没有本机路径
+        run: |
+          if grep -r -l -a -F "$HOME" dist/DropMD.app; then echo "程序里含有本机路径（$HOME），不能发布"; exit 1; fi
+
       - name: 启动测试与界面截图（单页 / 双页 × 浅色 / 深色）
         run: |
           mkdir -p shots

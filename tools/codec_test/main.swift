@@ -325,5 +325,30 @@ checkKeep("改表格的字保留分隔行写法", "|a|b|\n|---|:-:|\n|1|2|\n", "
 checkKeep("改表格对齐时分隔行按标准写", "|a|b|\n|---|---|\n|1|2|\n", "| a | b |\n| --- | --: |\n| 1 | 2 |\n") {
     if case .table(let grid, _) = $0[0] { $0[0] = .table(grid, align: ["---", "--:"]) }
 }
+// 段首的行内公式、\[…\] 后面还有字：是普通段落，不当公式块往下吞
+func firstIsBody(_ name: String, _ input: String) {
+    let blocks = MarkdownCodec.parse(input)
+    if case .line(let l)? = blocks.first, l.kind == .body { print("ok   \(name)") }
+    else { failures += 1; print("FAIL \(name)\n\(blocks)") }
+}
+firstIsBody("段首 $$a$$ 后面有字是段落", "$$a + b$$ 是和。\n\n第二段。\n\n$$\nc = d\n$$\n")
+firstIsBody("一行两个 $$ 公式是段落", "$$a$$ 和 $$b$$\n")
+firstIsBody("段首 \\[a\\] 后面有字是段落", "\\[a\\] 之后的字。\n")
+check("段首 $$a$$ 后面有字往返不变", "$$a + b$$ 是和。\n\n第二段。\n\n$$\nc = d\n$$\n")
+check("单行公式块仍是公式块", "$$x^2$$\n")
+check("引用中间的 [!NOTE] 不拆开引用", "> 开头\n> [!NOTE]\n> 细节\n")
+// 提取待办插在选区所在整块之后：表格、段落、代码块里的空行不算结束
+func checkBlockEnd(_ name: String, _ text: String, after needle: String, _ expected: Int) {
+    let at = (text as NSString).range(of: needle)
+    let got = MarkdownCodec.blockEnd(in: text, at: NSMaxRange(at))
+    if got == expected { print("ok   \(name)") } else { failures += 1; print("FAIL \(name): \(got) != \(expected)") }
+}
+let tbl = "| 审 PR | 待办 |\n|---|---|\n| 发版 | 已完成 |\n\n后文\n"
+checkBlockEnd("表格格子里选字：插到整个表格之后", tbl, after: "审 PR", (tbl as NSString).range(of: "\n\n后文").location + 1)
+let para = "请周五前更新文档。\r\n第二行\r\n\r\n下一段"
+checkBlockEnd("句中选字：插到整段之后（CRLF）", para, after: "更新", (para as NSString).range(of: "\r\n\r\n下").location + 2)
+let code = "```\na\n\nb\n```\n\n后文"
+checkBlockEnd("代码块里的空行不算结束", code, after: "a", (code as NSString).range(of: "```\n\n").location + 4)
+checkBlockEnd("没有空行就到文末", "只有一段", after: "只", 4)
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

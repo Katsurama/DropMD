@@ -8,25 +8,51 @@ enum HTMLExport {
     /// 整个标签（属性值里的 < > 不算标签边界）或注释：按顺序扫，属性值、注释里写的 <img …> 不会被当成图片
     private static let tagPattern = try! NSRegularExpression(
         pattern: #"<!--[\s\S]*?-->|<(?:[^>"']|"[^"]*"|'[^']*')*>"#)
-    private static let attributePattern = try! NSRegularExpression(
-        pattern: #"\s([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
+    static let attributePattern = try! NSRegularExpression(
+        pattern: #"(?<=[\s"'])([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#)   // 引号后紧接的属性（alt="a"src="b"）也算
+
+    /// 一个 <img> 标签（属性值里的 > 不算标签结尾）；编辑器、导出 HTML、导出 Word 都按它认图片
+    static let imgTagPattern = #"<img(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>"#   // <img-slider> 这类自定义标签不算
+
+    /// 每个真正的 <img> 标签（注释里的不算）：整个标签的位置和去掉结尾 /> 的标签文字（长度不变）
+    static func imgTags(in html: String) -> [(range: NSRange, tag: String)] {
+        let ns = html as NSString
+        return tagPattern.matches(in: html, range: NSRange(location: 0, length: ns.length)).compactMap { t in
+            let tag = closingSlashRemoved(ns.substring(with: t.range))
+            guard tag.count > 4, tag.prefix(4).lowercased() == "<img", tag.dropFirst(4).first.map({ $0.isWhitespace || $0 == "/" || $0 == ">" }) == true else { return nil }
+            return (t.range, tag)
+        }
+    }
+
+    /// <img src=a.png/>：/ 不算地址的一部分（长度不变）
+    static func closingSlashRemoved(_ tag: String) -> String {
+        tag.hasSuffix("/>") ? String(tag.dropLast(2)) + " >" : tag
+    }
+
+    /// 标签的属性：名字小写，值已解开 &amp; 等字符引用
+    static func attributes(of tag: String) -> [String: String] {
+        let tag = closingSlashRemoved(tag)
+        let ns = tag as NSString
+        var out: [String: String] = [:]
+        for a in attributePattern.matches(in: tag, range: NSRange(location: 0, length: ns.length)) {
+            let key = ns.substring(with: a.range(at: 1)).lowercased()
+            guard out[key] == nil else { continue }   // 重复的属性按第一个算（和浏览器一样）
+            let v = [2, 3, 4].map { a.range(at: $0) }.first { $0.location != NSNotFound }
+            out[key] = v.map { MarkdownCodec.decodeHTMLEntities(ns.substring(with: $0)) } ?? ""
+        }
+        return out
+    }
 
     /// 每个真正的 <img> 标签：标签开头的位置和 src 值的位置（UTF-16）
     private static func images(in html: String) -> [(tag: Int, src: NSRange)] {
-        let ns = html as NSString
-        var out: [(Int, NSRange)] = []
-        for t in tagPattern.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
-            var tag = ns.substring(with: t.range)
-            if tag.hasSuffix("/>") { tag = String(tag.dropLast(2)) + " >" }   // <img src=a.png/>：/ 不算地址的一部分（长度不变）
-            guard tag.count > 4, tag.prefix(4).lowercased() == "<img", tag.dropFirst(4).first.map({ $0.isWhitespace || $0 == "/" || $0 == ">" }) == true else { continue }
-            for a in attributePattern.matches(in: tag, range: NSRange(location: 0, length: (tag as NSString).length)) {
-                guard (tag as NSString).substring(with: a.range(at: 1)).lowercased() == "src" else { continue }
-                guard let v = [2, 3, 4].map({ a.range(at: $0) }).first(where: { $0.location != NSNotFound }) else { break }
-                out.append((t.range.location, NSRange(location: t.range.location + v.location, length: v.length)))
-                break
+        imgTags(in: html).compactMap { t in
+            for a in attributePattern.matches(in: t.tag, range: NSRange(location: 0, length: (t.tag as NSString).length)) {
+                guard (t.tag as NSString).substring(with: a.range(at: 1)).lowercased() == "src" else { continue }
+                guard let v = [2, 3, 4].map({ a.range(at: $0) }).first(where: { $0.location != NSNotFound }) else { return nil }
+                return (t.range.location, NSRange(location: t.range.location + v.location, length: v.length))
             }
+            return nil
         }
-        return out
     }
 
     /// src 指向的本机图片；在线图片、已嵌入的图片和其他文件返回 nil

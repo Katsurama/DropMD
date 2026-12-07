@@ -336,6 +336,7 @@ extension RichTextView {
             }
             dest = bodyDest
         }
+        if dest[DMKey.inDetails] != nil { Self.summariesToBody(pasted) }
         if RichBridge.tableBlock(of: dest) == nil, dest[DMKey.summary] == nil, !RichBridge.kind(of: dest).isMonospaced,
            let block = Self.singleBlockAttachment(from: pasted) {
             pasteBlockParagraph(block, dest: dest)
@@ -424,6 +425,16 @@ extension RichTextView {
             text += (a[DMKey.math] as? String) ?? (pasted.string as NSString).substring(with: r).replacingOccurrences(of: "\u{FFFC}", with: "")
         }
         return text
+    }
+
+    /// 折叠块不能嵌套：贴进折叠块的折叠块标题行改成正文段落，内容留在外层折叠块里
+    private static func summariesToBody(_ s: NSMutableAttributedString) {
+        let ns = s.string as NSString
+        var ranges: [NSRange] = []
+        s.enumerateAttribute(DMKey.summary, in: NSRange(location: 0, length: s.length)) { v, r, _ in
+            if v != nil { ranges.append(ns.paragraphRange(for: r)) }
+        }
+        for r in ranges { s.setAttributes(RichStyle.typingAttributes(for: .body, inDetails: true), range: r) }
     }
 
     /// 剪贴板富文本是否仅含普通正文文字（不含图片、链接、公式、表格、分隔线、非正文段落或行内样式）

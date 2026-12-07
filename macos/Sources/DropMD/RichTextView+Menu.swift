@@ -342,6 +342,7 @@ extension RichTextView {
         if let table = (layoutManager as? RichLayoutManager)?.tableRange(around: image, in: storage) {
             block = NSUnionRange(block, table)
         }
+        if let code = (layoutManager as? RichLayoutManager)?.codeBlock(at: at) { block = NSUnionRange(block, code) }
         var html = NSRange()
         if storage.attribute(DMKey.htmlBlockID, at: at, longestEffectiveRange: &html, in: NSRange(location: 0, length: storage.length)) != nil {
             block = NSUnionRange(block, ns.paragraphRange(for: html))

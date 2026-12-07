@@ -18,6 +18,7 @@ if [ -n "$TAG" ]; then
   have=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" macos/Resources/Info.plist)
   [ "$want" = "$have" ] || { echo "Info.plist 的版本是 $have，与 $TAG 不一致"; exit 1; }
   [ -z "$(git status --porcelain -- . ":!THIRD_PARTY_LICENSES.md")" ] || { echo "有未提交的修改，先提交再发布"; exit 1; }
+  case "$TAG" in *-*) ;; *) [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || { echo "正式版要在 main 分支上发布（发布后会往 main 推送 Cask 更新）"; exit 1; } ;; esac
   git fetch -q origin
   [ "$(git rev-parse HEAD)" = "$(git rev-parse '@{u}')" ] || { echo "本地与 GitHub 不一致，先推送"; exit 1; }
 fi
@@ -52,6 +53,7 @@ if [ ! -x packaging/pandoc/pandoc ] || [ "$(packaging/pandoc/pandoc --version | 
   cp build/pandoc_x/*/bin/pandoc packaging/pandoc/
   chmod +x packaging/pandoc/pandoc
 fi
+python tools/test_pandoc_inline.py packaging/pandoc/pandoc
 
 echo "== MiSans 字体"
 tools/fetch_fonts.sh
@@ -127,6 +129,7 @@ GH=(gh)
 if command -v op >/dev/null && [ -f "$HOME/.config/op/plugins.sh" ]; then GH=(op plugin run -- gh); fi
 # Release 说明只放本版（文件最上面一段）
 awk '/^## /{n++} n==1' docs/发行说明.md > build/release-notes.md
+[ -s build/release-notes.md ] || { echo "docs/发行说明.md 里没有找到本版说明"; exit 1; }
 # 忘了写本版说明时，最上面一段是上一版的：不发布，免得更新窗口显示旧说明
 # 版本号后面只能是行尾或说明（如“（测试版）”），不能接着版本号：否则 1.0.0-beta.1 的说明也算 1.0.0 的
 v="${TAG#v}"; head -1 build/release-notes.md | grep -qE "^## DropMD ${v//./\\.}(\$|[^-.0-9A-Za-z])" || { echo "docs/发行说明.md 最上面一段不是 ${TAG#v} 的说明"; exit 1; }
@@ -139,3 +142,25 @@ case "$TAG" in *-*) KIND=--prerelease ;; *) KIND=--latest ;; esac
   --title "DropMD $TAG" \
   --notes-file build/release-notes.md
 echo "已发布 $TAG"
+
+# 正式版和 GitHub 上的构建一样更新 Homebrew Cask（本机发布时不会触发那次构建）
+case "$TAG" in *-*) exit 0 ;; esac
+echo "== 更新 Homebrew Cask"
+SHA256="$(awk '{print $1}' DropMD-macOS-AppleSilicon.dmg.sha256)"
+[[ "$SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "无效的 SHA-256: $SHA256"; exit 1; }
+python3 - Casks/dropmd.rb "${TAG#v}" "$SHA256" <<'PY'
+import pathlib, re, sys
+cask_path = pathlib.Path(sys.argv[1])
+version, sha = sys.argv[2], sys.argv[3]
+text = cask_path.read_text(encoding="utf-8")
+text, n1 = re.subn(r'^(\s*version\s+)"[^"]*"', rf'\1"{version}"', text, count=1, flags=re.M)
+text, n2 = re.subn(r'^(\s*sha256\s+)"[^"]*"', rf'\1"{sha}"', text, count=1, flags=re.M)
+assert n1 == 1 and n2 == 1, f"替换失败: n1={n1}, n2={n2}"
+cask_path.write_text(text, encoding="utf-8")
+PY
+git add Casks/dropmd.rb
+if ! git diff --cached --quiet; then
+  git commit -q -m "chore: update Homebrew Cask to ${TAG#v}"
+  git push -q origin HEAD:main
+fi
+echo "已更新 Cask"

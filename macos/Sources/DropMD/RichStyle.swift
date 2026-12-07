@@ -501,6 +501,41 @@ enum RichStyle {
 
     /// 切换行内代码、按键、高亮、上下标后重算字体和底色。行内代码保存时不带其他样式，显示也不加粗、不加黄底；
     /// 其他文字的粗体留着，另一个还开着的底色（高亮、按键）留着
+    /// 换进去的普通文字（译文）沿用的样式：只要段落和文字样式，不带开头那个公式、图片、链接、按键、分隔线等的标记和外观
+    static func plainTextLook(_ source: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+        // 从分隔线、公式块开始：它们整段的样式（居中、原文块）也不要，按正文
+        if source[DMKey.rule] != nil || (source[DMKey.math] != nil && source[DMKey.raw] != nil) {
+            return typingAttributes(for: .body, inDetails: source[DMKey.inDetails] != nil)
+        }
+        var attrs = source
+        let onLink = source[DMKey.link] != nil
+        // 选区开头是脚注编号、提示框标题、行内代码、图片、公式这类：它们的上标、粗体、等宽字体、底色不是文字样式，不沿用
+        let fromToken = [NSAttributedString.Key.attachment, DMKey.image, DMKey.math, DMKey.callout, DMKey.literal, DMKey.inlineCode, DMKey.htmlInline,
+                         DMKey.kbd, DMKey.rule]
+            .contains { attrs[$0] != nil }
+        // 只沿用段落和文字样式：选区开头若是公式、图片、链接、HTML，带着它们的标记，整段译文保存时会变成那个公式或被丢掉
+        for key in [NSAttributedString.Key.attachment, .link, DMKey.math, DMKey.image, DMKey.imageID, DMKey.alt,
+                    DMKey.imageWidth, DMKey.imageHeight, DMKey.title, DMKey.link, DMKey.linkTitle, DMKey.htmlInline,
+                    DMKey.htmlInlineID, DMKey.callout, DMKey.literal, DMKey.inlineCode, DMKey.softBreak,
+                    DMKey.htmlRaw, DMKey.htmlBlockID, DMKey.htmlHidden, DMKey.kbd, DMKey.rule] {
+            attrs[key] = nil
+        }
+        if onLink {
+            // 链接的下划线不是文字自己的；用户给链接加的下划线（<u>）留着，显示和记号一致
+            attrs[.underlineStyle] = attrs[DMKey.underline] != nil ? NSUnderlineStyle.single.rawValue : nil
+            attrs[.underlineColor] = nil
+        }
+        if fromToken {
+            attrs[.superscript] = nil
+            if #available(macOS 15.2, *) { attrs[.writingToolsExclusion] = nil }
+            attrs[.font] = baseFont(for: RichBridge.kind(of: attrs))   // 标题、表头的粗体由下面 refreshInlineLook 补上
+        }
+        refreshInlineLook(&attrs)
+        // 译文是普通文字：不留链接、脚注的蓝色（公式没有文字颜色，也按正文配）
+        attrs[.foregroundColor] = textColor(for: RichBridge.kind(of: attrs))
+        return attrs
+    }
+
     static func refreshInlineLook(_ a: inout [NSAttributedString.Key: Any]) {
         let code = a[DMKey.inlineCode] != nil
         let kind = RichBridge.kind(of: a)   // 标题、折叠块标题、表头本来就是粗体
