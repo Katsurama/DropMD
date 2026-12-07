@@ -225,10 +225,10 @@ extension RichTextView {
         }
         guard type == Self.richType else {
             // 粘贴和拖入都走这里：别的程序来的内容去掉保存不了的格式，链接、列表转成单页的写法
-            let sel = selectedRange(), before = textStorage?.length ?? 0
-            let destPara = paragraphRange(at: sel.location)
-            let dest = paragraphAttributes(destPara)
-            let emptyDest = (string as NSString).substring(with: destPara).trimmingCharacters(in: .newlines).isEmpty
+            var sel = selectedRange(), before = textStorage?.length ?? 0
+            var destPara = paragraphRange(at: sel.location)
+            var dest = paragraphAttributes(destPara)
+            var emptyDest = (string as NSString).substring(with: destPara).trimmingCharacters(in: .newlines).isEmpty
             // 贴进表格单元格或折叠块标题行：只要文字，换行改成空格（只能有一段，否则整张表或折叠块被拆开）
             if RichBridge.tableBlock(of: dest) != nil || dest[DMKey.summary] != nil,
                let text = pboard.string(forType: .string) ?? pboard.string(forType: .html).map({ Self.htmlChunks($0).map(\.text).joined(separator: " ") }) {
@@ -236,37 +236,68 @@ extension RichTextView {
                 replace(sel, with: fitInline(RichBridge.runsString([MDRun(text: flat)], kind: .body, baseURL: baseURL), to: dest))
                 return true
             }
-            // 多行贴进代码块：只要纯文字，每行都用这一块的格式（语言、块编号），否则网页的富文本把代码块拆成正文段落
-            if Self.isMathBlock(dest),
-               let text = pboard.string(forType: .string)
-                   ?? pboard.data(forType: .rtf).flatMap({ NSAttributedString(rtf: $0, documentAttributes: nil)?.string })
-                   ?? pboard.string(forType: .html).map({ Self.htmlChunks($0).map(\.text).joined(separator: "\n") }) {
-                return pasteNextToMath(text, sel: sel, destPara: destPara, dest: dest)
+            var wasMathBlock = false
+            var hasTrailingBodyNL = false
+            if Self.isMathBlock(dest) {
+                let hasRichData = pboard.data(forType: .rtf) != nil || pboard.data(forType: .rtfd) != nil || pboard.string(forType: .html) != nil
+                if sel.length == 0, !hasRichData, let text = pboard.string(forType: .string) {
+                    return pasteNextToMath(text, sel: sel, destPara: destPara, dest: dest)
+                }
+                // 有选区或粘贴外部富文本时走正常富文本粘贴：空选区先在公式块前/后建一个正文段落
+                wasMathBlock = true
+                let bodyDest = RichStyle.typingAttributes(for: .body, inDetails: dest[DMKey.inDetails] != nil)
+                if sel.length == 0 {
+                    guard prepareBodyParagraphNextToMath(sel: sel, destPara: destPara, dest: dest, consumeFreshNewline: false) else { return false }
+                    sel = selectedRange()
+                    destPara = paragraphRange(at: sel.location)
+                    hasTrailingBodyNL = true
+                } else {
+                    let ns = string as NSString
+                    let end = NSMaxRange(sel)
+                    if end == NSMaxRange(destPara) - 1, end < ns.length, [0x0A, 0x2029].contains(ns.character(at: end)) {
+                        changeAttributes(in: NSRange(location: end, length: 1), releaseHTMLAnchor: false) { _ in bodyDest }
+                        hasTrailingBodyNL = true
+                    }
+                }
+                dest = bodyDest
+                emptyDest = true
+                before = textStorage?.length ?? 0
             }
+            // 多行贴进代码块：只要纯文字，每行都用这一块的格式（语言、块编号），否则网页的富文本把代码块拆成正文段落
             if Self.isCodeBlock(dest), let text = pboard.string(forType: .string), text.contains(where: \.isNewline) {
                 replace(sel, with: codeText(text, to: dest))
                 return true
             }
             guard super.readSelection(from: pboard, type: type) else { return false }
-            let inserted = (textStorage?.length ?? 0) - before + sel.length
+            var inserted = (textStorage?.length ?? 0) - before + sel.length
+            if hasTrailingBodyNL, inserted > 0 {
+                let ns = string as NSString
+                let afterEnd = sel.location + inserted
+                if [0x0A, 0x2029].contains(ns.character(at: afterEnd - 1)), afterEnd < ns.length,
+                   [0x0A, 0x2029].contains(ns.character(at: afterEnd)) {
+                    _ = replace(NSRange(location: afterEnd, length: 1), with: NSAttributedString(), caret: afterEnd)
+                }
+                inserted = min(inserted, max(0, (textStorage?.length ?? 0) - sel.location))
+            }
             if inserted > 0 {
                 let range = NSRange(location: sel.location, length: inserted)
                 let oneLine = !(string as NSString).substring(with: range).contains { $0.isNewline }
                 let beforeClean = textStorage?.length ?? 0
                 cleanPasted(range, html: pboard.string(forType: .html), inDetails: dest[DMKey.inDetails] != nil,
-                            kind: oneLine ? RichBridge.kind(of: dest) : nil)
+                            kind: (oneLine || wasMathBlock) ? RichBridge.kind(of: dest) : nil)
                 // cleanPasted 可能删字（如列表符号“•\t”），范围按长度变化缩短，否则越界或改到下一段
                 let cleaned = NSRange(location: sel.location, length: max(0, inserted + (textStorage?.length ?? 0) - beforeClean))
                 let keepHeading = emptyDest && RichBridge.kind(of: dest) == .body
                     && RichBridge.kind(of: paragraphAttributes(paragraphRange(at: sel.location))).isHeading
                 if oneLine, cleaned.length > 0, !keepHeading {   // 列表层级、代码块编号等段落属性也照目标段落
-                    changeAttributes(in: cleaned) { old in
+                    changeAttributes(in: cleaned, releaseHTMLAnchor: false) { old in
                         var a = old
                         for k in Self.paragraphLevelKeys { a[k] = dest[k] }
                         return a
                     }
                 }
             }
+            if wasMathBlock { refreshTypingAttributes() }
             return true
         }
         // 只接受文字、字体、颜色、段落样式等固定的类型（剪贴板内容可能来自别的程序）
@@ -277,11 +308,38 @@ extension RichTextView {
               let s = try? NSKeyedUnarchiver.unarchivedObject(ofClasses: classes, from: data) as? NSAttributedString else { return false }
         let pasted = NSMutableAttributedString(attributedString: RichBridge.restoringAttachments(s, baseURL: baseURL))
         Self.stripOrphanContainerTags(pasted)
-        let sel = selectedRange()
-        let destPara = paragraphRange(at: sel.location)
-        let dest = paragraphAttributes(destPara)
+        var sel = selectedRange()
+        var destPara = paragraphRange(at: sel.location)
+        var dest = paragraphAttributes(destPara)
         if Self.isMathBlock(dest) {
-            return pasteNextToMath(Self.plainText(of: pasted), sel: sel, destPara: destPara, dest: dest)
+            if sel.length == 0, Self.isPlainText(pasted) {
+                return pasteNextToMath(Self.plainText(of: pasted), sel: sel, destPara: destPara, dest: dest)
+            }
+            // 有选区或贴入图片/链接/公式/表格/富文本时走正常粘贴：空选区先在公式块前/后建一个正文段落
+            let bodyDest = RichStyle.typingAttributes(for: .body, inDetails: dest[DMKey.inDetails] != nil)
+            if sel.length == 0 {
+                guard prepareBodyParagraphNextToMath(sel: sel, destPara: destPara, dest: dest,
+                                                   consumeFreshNewline: pasted.string.hasSuffix("\n")) else { return false }
+                sel = selectedRange()
+                destPara = paragraphRange(at: sel.location)
+            } else {
+                let ns = string as NSString
+                let end = NSMaxRange(sel)
+                if end == NSMaxRange(destPara) - 1, end < ns.length, [0x0A, 0x2029].contains(ns.character(at: end)) {
+                    if pasted.string.hasSuffix("\n") {
+                        setSelectedRange(NSRange(location: sel.location, length: sel.length + 1))
+                        sel = selectedRange()
+                    } else {
+                        changeAttributes(in: NSRange(location: end, length: 1), releaseHTMLAnchor: false) { _ in bodyDest }
+                    }
+                }
+            }
+            dest = bodyDest
+        }
+        if RichBridge.tableBlock(of: dest) == nil, dest[DMKey.summary] == nil, !RichBridge.kind(of: dest).isMonospaced,
+           let block = Self.singleBlockAttachment(from: pasted) {
+            pasteBlockParagraph(block, dest: dest)
+            return true
         }
         if !pasted.string.contains("\n") || RichBridge.tableBlock(of: dest) != nil || dest[DMKey.summary] != nil {
             // 一行里的字、或贴进表格单元格、折叠块标题行：用目标这一段的格式和字号，不把这一段（或整张表、折叠块）拆开
@@ -366,6 +424,84 @@ extension RichTextView {
             text += (a[DMKey.math] as? String) ?? (pasted.string as NSString).substring(with: r).replacingOccurrences(of: "\u{FFFC}", with: "")
         }
         return text
+    }
+
+    /// 剪贴板富文本是否仅含普通正文文字（不含图片、链接、公式、表格、分隔线、非正文段落或行内样式）
+    private static func isPlainText(_ s: NSAttributedString) -> Bool {
+        var plain = true
+        s.enumerateAttributes(in: NSRange(location: 0, length: s.length), options: []) { a, _, stop in
+            if RichBridge.kind(of: a) != .body || RichBridge.tableBlock(of: a) != nil
+                || a[.attachment] != nil || a[DMKey.image] != nil || a[DMKey.math] != nil
+                || a[DMKey.rule] != nil || a[DMKey.link] != nil || a[.link] != nil
+                || a[DMKey.inlineCode] != nil || a[DMKey.kbd] != nil || a[DMKey.highlight] != nil
+                || a[DMKey.underline] != nil || a[DMKey.literal] != nil || a[DMKey.htmlInline] != nil
+                || a[DMKey.htmlRaw] != nil || a[DMKey.htmlHidden] != nil || a[DMKey.callout] != nil
+                || a[DMKey.summary] != nil
+                || RichTrait.bold.isOn(a) || RichTrait.italic.isOn(a) || RichTrait.strike.isOn(a)
+                || RichTrait.underline.isOn(a) || RichTrait.sup.isOn(a) || RichTrait.sub.isOn(a) {
+                plain = false
+                stop.pointee = true
+            }
+        }
+        return plain
+    }
+
+    /// 在公式块前或后先建一个空的正文段落，把选区放进去（consumeFreshNewline 为真时选中这一个换行，便于带换行的内容直接替换）
+    private func prepareBodyParagraphNextToMath(sel: NSRange, destPara: NSRange, dest: [NSAttributedString.Key: Any], consumeFreshNewline: Bool) -> Bool {
+        let bodyAttrs = RichStyle.typingAttributes(for: .body, inDetails: dest[DMKey.inDetails] != nil)
+        let ns = string as NSString
+        let atStart = sel.location <= destPara.location
+        let insertAt = atStart ? destPara.location : NSMaxRange(destPara)
+        let out = NSMutableAttributedString()
+        var freshLoc = insertAt
+        if !atStart {
+            let hasNL = destPara.length > 0 && [0x0A, 0x2029].contains(ns.character(at: insertAt - 1))
+            if !hasNL {
+                out.append(NSAttributedString(string: "\n", attributes: newlineAttributes(at: max(0, insertAt - 1))))
+                freshLoc += 1
+            }
+        }
+        out.append(NSAttributedString(string: "\n", attributes: bodyAttrs))
+        guard replace(NSRange(location: insertAt, length: 0), with: out, caret: freshLoc) else { return false }
+        if consumeFreshNewline {
+            setSelectedRange(NSRange(location: freshLoc, length: 1))
+        }
+        return true
+    }
+
+    /// 单字符块附件（分隔线或整行公式，不含换行）：在非表格/非纯文本段落中作为独立块段落插入
+    private static func singleBlockAttachment(from pasted: NSAttributedString) -> NSAttributedString? {
+        guard pasted.length == 1, pasted.string == "\u{FFFC}" else { return nil }
+        let a = pasted.attributes(at: 0, effectiveRange: nil)
+        if a[DMKey.rule] != nil {
+            return RichBridge.paragraph(RichBridge.ruleAttachment(), kind: .rule)
+        }
+        if let math = a[DMKey.math] as? String, RichBridge.isMathBlock(math) {
+            return RichBridge.mathBlockParagraph(math)
+        }
+        return nil
+    }
+
+    /// 将独立块段落（分隔线、公式块）按当前选区插入，保留折叠块归属
+    private func pasteBlockParagraph(_ block: NSAttributedString, dest: [NSAttributedString.Key: Any]) {
+        let sel = selectedRange()
+        let ns = string as NSString
+        let startPara = paragraphRange(at: sel.location)
+        var target = sel
+        let end = NSMaxRange(sel)
+        // 选区停在换行前（包括空段落开头）：把紧随其后的换行一并替换，避免块后多出空段
+        if end < ns.length, [0x0A, 0x2029].contains(ns.character(at: end)) {
+            target.length += 1
+        }
+        let out = NSMutableAttributedString()
+        if sel.location > startPara.location {
+            out.append(NSAttributedString(string: "\n", attributes: newlineAttributes(at: sel.location - 1)))
+        }
+        let content = NSMutableAttributedString(attributedString: block)
+        if dest[DMKey.inDetails] != nil { RichBridge.markInDetails(content) }
+        out.append(content)
+        guard replace(target, with: out, caret: target.location + out.length) else { return }
+        refreshTypingAttributes()
     }
 
     /// 在公式块旁粘贴或替换公式块：按正文段落插入纯文本，保留折叠块归属
@@ -574,7 +710,7 @@ extension RichTextView {
     /// 从网页、Word 等粘贴的文字：去掉颜色、字体、对齐等无法保存的格式，统一为编辑器的样式
     private func normalizePasted(_ range: NSRange, inDetails: Bool, kind: RichKind?) {
         let paragraphKind = kind ?? currentKind
-        changeAttributes(in: range) { old in
+        changeAttributes(in: range, releaseHTMLAnchor: false) { old in
             // 从本编辑器复制的段落保留原样式
             if old[DMKey.heading] != nil || old[DMKey.list] != nil || old[DMKey.task] != nil
                 || old[DMKey.code] != nil || old[DMKey.quote] != nil || old[DMKey.summary] != nil {

@@ -3745,6 +3745,208 @@ do {
               "\(lineIndent("tenth"))|\(lineIndent("nested\n"))|\(lineIndent("bullet"))|\(lineIndent("nestedBullet"))|\(lineIndent("task"))|\(d0_10)|\(d1_10)|\(d0_999)|\(d1_999)|\(d2_mix)|\(codeIndent)|\(zero999)",
               "(38.0, 38.0)|(76.0, 76.0)|(24.0, 24.0)|(48.0, 48.0)|(0.0, 24.0)|true|true|true|true|true|true|true")
     }
+    // A1–A5 回归测试
+    do {
+        let board = NSPasteboard(name: NSPasteboard.Name("DropMDTestA1A3-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+
+        @MainActor func copyFrom(_ tv: RichTextView, _ range: NSRange) {
+            board.clearContents()
+            tv.setSelectedRange(range)
+            _ = tv.writeSelection(to: board, types: tv.writablePasteboardTypes)
+        }
+        @MainActor func pasteRich(_ tv: RichTextView, fromMD: String, at range: NSRange, copyRange: NSRange? = nil) {
+            let from = makeView(fromMD)
+            let cr = copyRange ?? NSRange(location: 0, length: (from.string as NSString).length)
+            copyFrom(from, cr)
+            tv.setSelectedRange(range)
+            _ = tv.readSelection(from: board)
+        }
+
+        // A1: 全选包含公式块的文档后粘贴富文本 / HTML，保留标题、粗体、链接、图片
+        do {
+            let tv1 = makeView("$$\nE = mc^2\n$$\n\n# Old\n\nBody\n")
+            tv1.selectAll(nil)
+            pasteRich(tv1, fromMD: "# Title\n\n**Bold** [Docs](https://example.com) ![pic](a.png)\n", at: tv1.selectedRange())
+            let m1 = md(tv1)
+            check("A1 全选覆盖公式块粘贴 richType",
+                  "\(m1.contains("# Title"))|\(m1.contains("**Bold**"))|\(m1.contains("[Docs](https://example.com)"))|\(m1.contains("![pic](a.png)"))",
+                  "true|true|true|true")
+
+            let tv2 = makeView("$$\nE = mc^2\n$$\n\nBody\n")
+            board.clearContents()
+            let html = "<h1>Title</h1><p><b>Bold</b> <a href=\"https://example.com/docs\">Docs</a></p>"
+            board.setString(html, forType: .html)
+            tv2.selectAll(nil)
+            _ = tv2.readSelection(from: board)
+            let m2 = md(tv2)
+            check("A1 全选覆盖公式块粘贴 HTML",
+                  "\(m2.contains("# Title"))|\(m2.contains("**Bold**"))|\(m2.contains("[Docs](https://example.com/docs)"))",
+                  "true|true|true")
+        }
+
+        // A1: 光标在公式块前后粘贴图片、链接、公式块、表格
+        do {
+            let tvImg = makeView("$$\nx^2\n$$\n")
+            pasteRich(tvImg, fromMD: "![photo](a.png)\n", at: NSRange(location: 1, length: 0))
+            let mImg = md(tvImg)
+            check("A1 公式后粘贴图片",
+                  "\(mImg.contains("$$\nx^2\n$$"))|\(mImg.contains("![photo](a.png)"))|\(mImg.contains("&nbsp;"))",
+                  "true|true|false")
+
+            let tvImgSingle = makeView("$$\nx^2\n$$\n")
+            pasteRich(tvImgSingle, fromMD: "![photo](a.png)\n", at: NSRange(location: 1, length: 0), copyRange: NSRange(location: 0, length: 1))
+            let mImgSingle = md(tvImgSingle)
+            check("A1 公式后粘贴单字符图片",
+                  "\(mImgSingle.contains("$$\nx^2\n$$"))|\(mImgSingle.contains("![photo](a.png)"))|\(mImgSingle.contains("&nbsp;"))",
+                  "true|true|false")
+
+            let tvLink = makeView("$$\nx^2\n$$\n")
+            let linkSrc = makeView("[Docs](https://example.com)\n")
+            pasteRich(tvLink, fromMD: "[Docs](https://example.com)\n", at: NSRange(location: 0, length: 0),
+                      copyRange: NSRange(location: 0, length: (linkSrc.string as NSString).length - 1))
+            check("A1 公式前粘贴链接", md(tvLink), "[Docs](https://example.com)\n\n$$\nx^2\n$$\n")
+
+            let tvMath = makeView("$$\nx^2\n$$\n")
+            pasteRich(tvMath, fromMD: "$$\ny^2\n$$\n", at: NSRange(location: 1, length: 0))
+            check("A1 公式后粘贴公式块", md(tvMath), "$$\nx^2\n$$\n\n$$\ny^2\n$$\n")
+
+            let tvTable = makeView("$$\nx^2\n$$\n")
+            pasteRich(tvTable, fromMD: "| A | B |\n| --- | --- |\n| 1 | 2 |\n", at: NSRange(location: 1, length: 0))
+            check("A1 公式后粘贴表格", md(tvTable), "$$\nx^2\n$$\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n")
+
+            let tvDetails = makeView("<details>\n<summary>折叠</summary>\n\n$$\nx^2\n$$\n\n</details>\n")
+            let mathLoc = (tvDetails.string as NSString).range(of: "\u{FFFC}").location
+            let detLink = makeView("[Docs](https://example.com)\n")
+            pasteRich(tvDetails, fromMD: "[Docs](https://example.com)\n", at: NSRange(location: mathLoc + 1, length: 0),
+                      copyRange: NSRange(location: 0, length: (detLink.string as NSString).length - 1))
+            check("A1 折叠块内公式后粘贴链接",
+                  md(tvDetails), "<details>\n<summary>折叠</summary>\n\n$$\nx^2\n$$\n\n[Docs](https://example.com)\n\n</details>\n")
+        }
+
+        // A2: 行内 <a href=...>text</a> 只改属性（Edit Link / Remove Link / 粗体 / 行内代码 / 清除格式）保存时生效且可撤销
+        do {
+            let src = "<a href=\"https://old.com\" target=\"_blank\">click here</a>\n"
+            @MainActor func save(_ tv: RichTextView) -> String {
+                MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: src)
+            }
+
+            let tvEdit = makeView(src)
+            tvEdit.setSelectedRange((tvEdit.string as NSString).range(of: "click here"))
+            tvEdit.setLink("https://new.com")
+            check("A2 Edit Link <a> 保存生效", save(tvEdit), "[click here](https://new.com)\n")
+
+            let tvRm = makeView(src)
+            tvRm.setSelectedRange((tvRm.string as NSString).range(of: "click here"))
+            tvRm.setLink(nil)
+            check("A2 Remove Link <a> 保存生效", save(tvRm), "click here\n")
+
+            let tvBold = makeView(src)
+            tvBold.setSelectedRange((tvBold.string as NSString).range(of: "click here"))
+            tvBold.toggle(.bold)
+            check("A2 Bold <a> 保存生效", save(tvBold), "[**click here**](https://old.com)\n")
+
+            let tvPart = makeView(src)
+            tvPart.setSelectedRange((tvPart.string as NSString).range(of: "click"))
+            tvPart.toggle(.bold)
+            let partOut = save(tvPart)
+            check("A2 局部 Bold <a> 释放整组标记",
+                  "\(partOut.contains("**click**"))|\(!partOut.contains("<a href="))|\(partOut.components(separatedBy: "click").count - 1 == 1)",
+                  "true|true|true")
+
+            let tvCode = makeView(src)
+            tvCode.setSelectedRange((tvCode.string as NSString).range(of: "click here"))
+            tvCode.toggleInlineCode()
+            check("A2 行内代码 <a> 保存生效", save(tvCode), "[`click here`](https://old.com)\n")
+
+            let tvClear = makeView(src)
+            tvClear.setSelectedRange((tvClear.string as NSString).range(of: "click here"))
+            tvClear.clearFormatting(nil)
+            check("A2 清除格式 <a> 保存生效", save(tvClear), "[click here](https://old.com)\n")
+
+            let tvUndo = makeView(src)
+            let host = UndoHost(); tvUndo.delegate = host
+            tvUndo.setSelectedRange((tvUndo.string as NSString).range(of: "click here"))
+            step(host) { tvUndo.toggle(.bold) }
+            let afterBold = save(tvUndo)
+            host.um.undo()
+            let afterUndo = save(tvUndo)
+            host.um.redo()
+            let afterRedo = save(tvUndo)
+            check("A2 <a> 改粗体撤销重做",
+                  "\(afterBold == "[**click here**](https://old.com)\n")|\(afterUndo == src)|\(afterRedo == "[**click here**](https://old.com)\n")",
+                  "true|true|true")
+        }
+
+        // A3: 复制单个分隔线或公式块附件（无换行）粘贴为独立块段落
+        do {
+            let ruleSrc = makeView("---\n")
+            let tvRuleEmpty = makeView("\n")
+            copyFrom(ruleSrc, NSRange(location: 0, length: 1))
+            tvRuleEmpty.setSelectedRange(NSRange(location: 0, length: 0))
+            _ = tvRuleEmpty.readSelection(from: board)
+            let hasRule = tvRuleEmpty.textStorage!.length > 0 && tvRuleEmpty.textStorage!.attribute(DMKey.rule, at: 0, effectiveRange: nil) != nil
+            check("A3 复制单字符分隔线贴入空段落", "\(hasRule)|\(md(tvRuleEmpty))", "true|---\n")
+
+            let tvRuleMid = makeView("Before\n\nAfter\n")
+            copyFrom(ruleSrc, NSRange(location: 0, length: 1))
+            tvRuleMid.setSelectedRange(NSRange(location: 7, length: 0))
+            _ = tvRuleMid.readSelection(from: board)
+            check("A3 复制单字符分隔线贴入文间", md(tvRuleMid), "Before\n\n---\n\nAfter\n")
+
+            let mathSrc = makeView("$$\nx^2\n- 1\n$$\n")
+            let tvMathEmpty = makeView("\n")
+            copyFrom(mathSrc, NSRange(location: 0, length: 1))
+            tvMathEmpty.setSelectedRange(NSRange(location: 0, length: 0))
+            _ = tvMathEmpty.readSelection(from: board)
+            let hasMathRaw = tvMathEmpty.textStorage!.length > 0
+                && tvMathEmpty.textStorage!.attribute(DMKey.raw, at: 0, effectiveRange: nil) != nil
+                && tvMathEmpty.textStorage!.attribute(DMKey.math, at: 0, effectiveRange: nil) != nil
+            check("A3 复制单字符公式块贴入空段落", "\(hasMathRaw)|\(md(tvMathEmpty))", "true|$$\nx^2\n- 1\n$$\n")
+
+            let tvMathHead = makeView("# H\n")
+            copyFrom(mathSrc, NSRange(location: 0, length: 1))
+            tvMathHead.setSelectedRange(NSRange(location: 1, length: 0))
+            _ = tvMathHead.readSelection(from: board)
+            check("A3 复制单字符公式块贴入标题末", md(tvMathHead), "# H\n\n$$\nx^2\n- 1\n$$\n")
+
+            let tvMathDet = makeView("<details>\n<summary>S</summary>\n\nBody\n\n</details>\n")
+            copyFrom(mathSrc, NSRange(location: 0, length: 1))
+            tvMathDet.setSelectedRange(NSRange(location: (tvMathDet.string as NSString).range(of: "Body").location + 4, length: 0))
+            _ = tvMathDet.readSelection(from: board)
+            check("A3 复制单字符公式块贴入折叠块", md(tvMathDet), "<details>\n<summary>S</summary>\n\nBody\n\n$$\nx^2\n- 1\n$$\n\n</details>\n")
+
+            let math2Src = makeView("$$\ny^2\n$$\n")
+            let tvMathNext = makeView("$$\nx^2\n$$\n")
+            copyFrom(math2Src, NSRange(location: 0, length: 1))
+            tvMathNext.setSelectedRange(NSRange(location: 1, length: 0))
+            _ = tvMathNext.readSelection(from: board)
+            check("A3 复制单字符公式块贴在公式块后", md(tvMathNext), "$$\nx^2\n$$\n\n$$\ny^2\n$$\n")
+        }
+
+        // A4: 删除或替换 &nbsp; 段落前面的整段时，不清除下一段 &nbsp; 的 keepEmpty
+        do {
+            let src = "Hello\n\n&nbsp;\n"
+            let tvDel = makeView(src)
+            tvDel.replace(NSRange(location: 0, length: 6), with: NSAttributedString())
+            let keepDel = tvDel.textStorage!.length > 0 && tvDel.textStorage!.attribute(DMKey.keepEmpty, at: 0, effectiveRange: nil) != nil
+            check("A4 删除前一整段保留后段 keepEmpty", "\(keepDel)|\(md(tvDel))", "true|&nbsp;\n")
+
+            let tvRep = makeView(src)
+            tvRep.replace(NSRange(location: 0, length: 6), with: NSAttributedString(string: "World\n", attributes: RichStyle.typingAttributes(for: .body)))
+            check("A4 替换前一整段保留后段 &nbsp;", md(tvRep), "World\n\n&nbsp;\n")
+        }
+
+        // A5: 图片识字插入文本中的空行只作段落分隔，不写入 &nbsp;
+        do {
+            for (label, ocrText) in [("LF", "Para 1\n\nPara 2"), ("CRLF", "Para 1\r\n\r\nPara 2\r\n"), ("Spaces", "Para 1\n   \nPara 2")] {
+                let tv = makeView("![i](pic.png)\n")
+                let (at, s) = tv.imageTextInsertion(ocrText, after: NSRange(location: 0, length: 1))
+                tv.replace(NSRange(location: at, length: 0), with: s)
+                check("A5 识字空行不写入 nbsp \(label)", md(tv), "![i](pic.png)\n\nPara 1\n\nPara 2\n")
+            }
+        }
+    }
 print(failures == 0 ? "全部通过" : "失败 \(failures) 项")
     if failures > 0 { exit(1) }
 }

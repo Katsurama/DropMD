@@ -407,15 +407,35 @@ final class RichTextView: NSTextView {
         return true
     }
 
-    /// 修改一段文字的属性（可撤销）
-    func changeAttributes(in range: NSRange, _ transform: ([NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any]) {
+    /// 修改一段文字的属性（可撤销）；releaseHTMLAnchor 为真时解开碰到的行内 <a> 原文标记，改完按 Markdown 保存
+    func changeAttributes(in range: NSRange, releaseHTMLAnchor: Bool = true, _ transform: ([NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any]) {
         guard let storage = textStorage, range.length > 0, shouldChangeText(in: range, replacementString: nil) else { return }
+        if releaseHTMLAnchor { releaseHTMLAnchors(in: range) }
         var parts: [(NSRange, [NSAttributedString.Key: Any])] = []
         storage.enumerateAttributes(in: range, options: []) { a, r, _ in parts.append((r, a)) }
         storage.beginEditing()
         for (r, a) in parts { storage.setAttributes(transform(a), range: r) }
         storage.endEditing()
         didChangeText()
+    }
+
+    /// 解开范围内碰到的纯文字行内 <a> 原文标记（含整组同编号文字），保留带图片的 <a><img></a>
+    private func releaseHTMLAnchors(in range: NSRange) {
+        guard isEditable, let storage = textStorage, storage.length > 0,
+              !(undoManager?.isUndoing ?? false), !(undoManager?.isRedoing ?? false) else { return }
+        let ns = storage.string as NSString
+        let all = NSRange(location: 0, length: storage.length)
+        var release: [NSRange] = []
+        storage.enumerateAttribute(DMKey.htmlInlineID, in: NSIntersectionRange(range, all)) { v, sub, _ in
+            guard v != nil else { return }
+            var group = NSRange()
+            guard storage.attribute(DMKey.htmlInlineID, at: sub.location, longestEffectiveRange: &group, in: all) != nil,
+                  let raw = storage.attribute(DMKey.htmlInline, at: sub.location, effectiveRange: nil) as? String,
+                  raw.lowercased().hasPrefix("<a"),
+                  !ns.substring(with: group).contains("\u{FFFC}") else { return }
+            if !release.contains(where: { NSEqualRanges($0, group) }) { release.append(group) }
+        }
+        for g in release { removeWithUndo([DMKey.htmlInline, DMKey.htmlInlineID], g) }
     }
 
     // MARK: - 字符样式
@@ -691,7 +711,7 @@ final class RichTextView: NSTextView {
             }
         }
         let style = RichStyle.paragraphStyle(target, inDetails: inDetails && target != .summary)
-        changeAttributes(in: range) { old in
+        changeAttributes(in: range, releaseHTMLAnchor: false) { old in
             var a = old
             // 提示框标题行改成别的样式：标题标记、原样显示的颜色和粗体都不要了（还是引用时保留标题）
             let leavesCallout = a[DMKey.callout] != nil && target != .quote
@@ -797,7 +817,7 @@ final class RichTextView: NSTextView {
             typingAttributes[.paragraphStyle] = style
             return
         }
-        changeAttributes(in: para) { old in
+        changeAttributes(in: para, releaseHTMLAnchor: false) { old in
             var a = old
             a[DMKey.inDetails] = on ? true : nil
             if RichBridge.tableBlock(of: a) == nil { a[.paragraphStyle] = style }
@@ -1132,8 +1152,15 @@ final class RichTextView: NSTextView {
             }
         }
         for g in release { removeWithUndo([DMKey.htmlInline, DMKey.htmlInlineID], g) }
-        for r in ranges {
-            let p = ns.paragraphRange(for: NSRange(location: r.location, length: min(r.length + 1, ns.length - r.location)))
+        for (idx, r) in ranges.enumerated() {
+            let rep = idx < strings.count ? strings[idx] : ""
+            let endsNL = r.length > 0 && NSMaxRange(r) <= ns.length && [0x0A, 0x2029].contains(ns.character(at: NSMaxRange(r) - 1))
+            let repEndsNL = rep.unicodeScalars.last == "\n"
+            let startsMid = r.location > ns.paragraphRange(for: NSRange(location: min(r.location, ns.length), length: 0)).location
+            // 删掉段末换行把下一段并上来时，下一段的 keepEmpty 也要清掉；整段删除或整段替换（带换行）不动下一段
+            let mergesNext = endsNL && NSMaxRange(r) < ns.length && !repEndsNL && (startsMid || !rep.isEmpty)
+            let len = min(r.length + (mergesNext ? 1 : 0), max(0, ns.length - r.location))
+            let p = ns.paragraphRange(for: NSRange(location: min(r.location, ns.length), length: len))
             var keep: [NSRange] = []   // 先记下再改：边遍历边改属性不安全
             storage.enumerateAttribute(DMKey.keepEmpty, in: p) { v, sub, _ in if v != nil { keep.append(sub) } }
             for sub in keep { removeWithUndo([DMKey.keepEmpty], sub) }

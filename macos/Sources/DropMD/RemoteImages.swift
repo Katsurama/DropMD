@@ -18,7 +18,8 @@ enum RemoteImages {
     }()
     /// 下载中或下载失败的地址：开关切换前不再重复下载（下载成功的会移出）
     private static var attempted: Set<String> = []
-    private static let session = URLSession(configuration: .ephemeral, delegate: RedirectGuard(), delegateQueue: nil)
+    private static let delegate = DownloadDelegate()
+    private static let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
 
     static func isRemote(_ path: String) -> Bool {
         let lower = path.lowercased()
@@ -67,29 +68,101 @@ enum RemoteImages {
 
     /// 超过大小上限、超时或不是图片就放弃，返回 nil
     static func download(_ url: URL) async -> (NSImage, Int)? {
-        do {
-            // 边下边数：声明的大小不可信（可能没有或是假的），超过上限马上停
-            let (bytes, response) = try await session.bytes(for: URLRequest(url: url, timeoutInterval: timeout))
-            guard (response as? HTTPURLResponse).map({ 200..<300 ~= $0.statusCode }) ?? false,
-                  response.expectedContentLength <= Int64(maxBytes) else { return nil }
-            var data = Data()
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count > maxBytes { return nil }
-            }
-            guard let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
-            return (image, data.count)
-        } catch {
-            return nil
-        }
+        let request = URLRequest(url: url, timeoutInterval: timeout)
+        guard let data = await delegate.download(request, on: session),
+              data.count <= maxBytes,
+              let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
+        return (image, data.count)
     }
 
-    /// 只跟随到 http / https 的重定向
-    private final class RedirectGuard: NSObject, URLSessionTaskDelegate {
+    /// 按块接收响应并检查上限，同时只跟随到 http / https 的重定向
+    private final class DownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private final class Transfer {
+            var data = Data()
+            var rejected = false
+            let continuation: CheckedContinuation<Data?, Never>
+
+            init(_ continuation: CheckedContinuation<Data?, Never>) {
+                self.continuation = continuation
+            }
+        }
+
+        private final class TaskBox: @unchecked Sendable {
+            var task: URLSessionDataTask?
+            var cancelled = false
+        }
+
+        private let lock = NSLock()
+        private var transfers: [Int: Transfer] = [:]
+
+        func download(_ request: URLRequest, on session: URLSession) async -> Data? {
+            let box = TaskBox()
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { cont in
+                    let task = lock.withLock { () -> URLSessionDataTask? in
+                        if box.cancelled {
+                            return nil
+                        }
+                        let t = session.dataTask(with: request)
+                        transfers[t.taskIdentifier] = Transfer(cont)
+                        box.task = t
+                        return t
+                    }
+                    if let task {
+                        task.resume()
+                    } else {
+                        cont.resume(returning: nil)
+                    }
+                }
+            } onCancel: {
+                let task = lock.withLock { () -> URLSessionDataTask? in
+                    box.cancelled = true
+                    return box.task
+                }
+                task?.cancel()
+            }
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
             let scheme = request.url?.scheme?.lowercased()
             completionHandler(scheme == "http" || scheme == "https" ? request : nil)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            let ok = (response as? HTTPURLResponse).map({ 200..<300 ~= $0.statusCode }) ?? false
+            let withinLimit = response.expectedContentLength <= Int64(maxBytes)
+            guard ok && withinLimit else {
+                lock.withLock { transfers[dataTask.taskIdentifier]?.rejected = true }
+                completionHandler(.cancel)
+                return
+            }
+            if response.expectedContentLength > 0 {
+                let reserve = min(Int(response.expectedContentLength), 1 << 20)
+                lock.withLock { transfers[dataTask.taskIdentifier]?.data.reserveCapacity(reserve) }
+            }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let exceed = lock.withLock { () -> Bool in
+                guard let transfer = transfers[dataTask.taskIdentifier], !transfer.rejected else { return false }
+                if transfer.data.count + data.count > maxBytes {
+                    transfer.rejected = true
+                    transfer.data.removeAll(keepingCapacity: false)
+                    return true
+                }
+                transfer.data.append(data)
+                return false
+            }
+            if exceed { dataTask.cancel() }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let transfer = lock.withLock { transfers.removeValue(forKey: task.taskIdentifier) }
+            guard let transfer else { return }
+            transfer.continuation.resume(returning: (error == nil && !transfer.rejected) ? transfer.data : nil)
         }
     }
 }

@@ -16,35 +16,68 @@
 
     function isWS(c) { return c === 0x20 || c === 0x09 || c === 0x0a; }
 
+    // 统计 idx 之前连续反斜杠数量：奇数个才是转义，偶数个（如 \\$）不转义
+    function isEscaped(s, idx, minPos) {
+      let bs = 0;
+      for (let i = idx - 1; i >= minPos && s.charCodeAt(i) === 0x5c /* \ */; i--) bs++;
+      return (bs & 1) === 1;
+    }
+
+    // 检查从 from 到 max 之间是否存在同长度的闭合反引号（构成行内代码跨度）
+    function hasClosingBackticks(s, from, max, len) {
+      let i = from;
+      while (i < max) {
+        if (s.charCodeAt(i) === 0x60 /* ` */) {
+          let j = i + 1;
+          while (j < max && s.charCodeAt(j) === 0x60) j++;
+          if (j - i === len) return true;
+          i = j;
+        } else {
+          i++;
+        }
+      }
+      return false;
+    }
+
     md.inline.ruler.before("escape", "math_inline", function (state, silent) {   // 要在转义之前，否则 \( 先被当成转义的括号
-      const s = state.src, pos = state.pos;
+      if (silent) return false; // 链接标签扫描（parseLinkLabel）时不吞掉 ]，避免跨过链接边界
+      const s = state.src, pos = state.pos, max = state.posMax;
       let open, close;
       if (s.charCodeAt(pos) === 0x24 /* $ */) {
-        if (s.charCodeAt(pos + 1) === 0x24) return false; // $$ 交给块级或保持原样
+        if (pos + 1 >= max || s.charCodeAt(pos + 1) === 0x24) return false; // $$ 交给块级或保持原样
         if (isWS(s.charCodeAt(pos + 1))) return false;
         open = "$"; close = "$";
-      } else if (s.startsWith("\\(", pos)) {
+      } else if (pos + 2 <= max && s.startsWith("\\(", pos)) {
         open = "\\("; close = "\\)";
       } else {
         return false;
       }
-      let end = pos + open.length;
-      while ((end = s.indexOf(close, end)) !== -1) {
-        if (s.charCodeAt(end - 1) === 0x5c /* \ */ && close === "$") { end += 1; continue; }
-        break;
+      const contentStart = pos + open.length;
+      let end = -1;
+      for (let i = contentStart; i + close.length <= max; ) {
+        if (s.charCodeAt(i) === 0x60 /* ` */ && !isEscaped(s, i, contentStart)) {
+          let j = i + 1;
+          while (j < max && s.charCodeAt(j) === 0x60) j++;
+          if (hasClosingBackticks(s, j, max, j - i)) return false; // 不跨越行内代码
+          i = j;
+          continue;
+        }
+        if (s.startsWith(close, i) && !isEscaped(s, i, contentStart)) {
+          end = i;
+          break;
+        }
+        i++;
       }
       if (end === -1) return false;
-      const content = s.slice(pos + open.length, end);
+      const content = s.slice(contentStart, end);
       if (!content.trim()) return false;
       if (close === "$") {
         if (isWS(s.charCodeAt(end - 1))) return false;
-        const after = s.charCodeAt(end + 1);
+        const after = end + 1 < max ? s.charCodeAt(end + 1) : 0;
         if (after >= 0x30 && after <= 0x39) return false; // 像 $5 和 $10 这样的金额
       }
-      if (!silent) {
-        const t = state.push("math_inline", "math", 0);
-        t.content = content;
-      }
+      const t = state.push("math_inline", "math", 0);
+      t.content = content;
       state.pos = end + close.length;
       return true;
     });
@@ -214,10 +247,20 @@
   const exportMD = makeRenderer("mathml", false);
 
   // 文件开头的 YAML 信息（--- … ---，Obsidian、Hugo 等用）：显示为代码块，不当成分隔线和标题。
-  // 只换掉开头、结尾两行，行数不变，同步滚动不受影响
+  // 支持可选 UTF-8 BOM 与 CRLF，围栏长度大于 YAML 内最长反引号串；只换掉开头、结尾两行，行数不变，同步滚动不受影响
   function frontMatter(text) {
-    const m = /^---[ \t]*\n([\s\S]*?\n)?(?:---|\.\.\.)[ \t]*(\n|$)/.exec(text);
-    return m ? "```yaml\n" + (m[1] || "") + "```" + m[2] + text.slice(m[0].length) : text;
+    const m = /^\uFEFF?---[ \t]*(\r?\n)([\s\S]*?\r?\n)?(?:---|\.\.\.)[ \t]*(\r?\n|$)/.exec(text);
+    if (!m) return text;
+    const body = m[2] || "";
+    let maxTicks = 2;
+    const runs = body.match(/`+/g);
+    if (runs) {
+      for (let i = 0; i < runs.length; i++) {
+        if (runs[i].length > maxTicks) maxTicks = runs[i].length;
+      }
+    }
+    const fence = "`".repeat(maxTicks + 1);
+    return fence + "yaml" + m[1] + body + fence + m[3] + text.slice(m[0].length);
   }
 
   function setBase(baseHref) {

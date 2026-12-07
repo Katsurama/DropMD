@@ -27,7 +27,7 @@ extension EditorController {
         return p.runModal() == .OK ? p.url : nil
     }
 
-    private static func htmlEscape(_ s: String) -> String {
+    nonisolated private static func htmlEscape(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
@@ -55,6 +55,30 @@ extension EditorController {
     /// 导出 HTML 时提示框标题用界面语言
     private static let calloutTitles = Dictionary(uniqueKeysWithValues: MDCallout.allCases.map { ($0.rawValue, $0.title) })
 
+    /// 包装导出的独立 HTML，并添加阻止脚本与插件的 CSP
+    nonisolated static func wrapExportHTML(body: String, title: String, lang: String, css: String) -> String {
+        """
+        <!doctype html>
+        <html lang="\(lang)">
+        <head>
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; object-src 'none'; base-uri 'none'; style-src 'unsafe-inline'; img-src data: https: http:; font-src data:;">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="generator" content="DropMD">
+        <title>\(htmlEscape(title))</title>
+        <style>
+        \(css)
+        </style>
+        </head>
+        <body>
+        <article class="markdown-body">
+        \(body)
+        </article>
+        </body>
+        </html>
+        """
+    }
+
     /// 用后台的预览页面（与公式共用）生成 HTML，样式与预览一致
     func exportHTML() {
         flushPendingEdits()
@@ -72,25 +96,7 @@ extension EditorController {
                 let css = MathRenderer.shared.pageURL.flatMap {
                     try? String(contentsOf: $0.deletingLastPathComponent().appendingPathComponent("preview.css"), encoding: .utf8)
                 } ?? ""
-                let html = """
-                <!doctype html>
-                <html lang="\(fonts.language.tag)">
-                <head>
-                <meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1">
-                <meta name="generator" content="DropMD">
-                <title>\(Self.htmlEscape(title))</title>
-                <style>
-                \(css)
-                </style>
-                </head>
-                <body>
-                <article class="markdown-body">
-                \(body)
-                </article>
-                </body>
-                </html>
-                """
+                let html = Self.wrapExportHTML(body: body, title: title, lang: fonts.language.tag, css: css)
                 try Data(html.utf8).write(to: url, options: .atomic)
             } catch {
                 self.alert(String(localized: "导出 HTML 失败"), error.localizedDescription)

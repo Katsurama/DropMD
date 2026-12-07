@@ -330,8 +330,11 @@ extension RichTextView {
     /// 图片里识出的文字插在哪、带什么样式：图片所在段落之后；在表格、多段 HTML 块、列表、引用里时插到整个表格、整块、
     /// 整个列表、整段引用之后，否则会把它们从中间断开；在折叠块里时文字也留在折叠块里
     func imageTextInsertion(_ text: String, after image: NSRange) -> (Int, NSAttributedString) {
+        // 空行只是段与段的分隔，不另成一段（否则保存成 &nbsp;）
+        let plain = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n")
         guard let storage = textStorage, storage.length > 0 else {
-            return (0, NSAttributedString(string: text + "\n", attributes: RichStyle.typingAttributes(for: .body)))
+            return (0, NSAttributedString(string: plain + "\n", attributes: RichStyle.typingAttributes(for: .body)))
         }
         let ns = storage.string as NSString
         let at = min(image.location, storage.length - 1)
@@ -367,7 +370,7 @@ extension RichTextView {
             nl[.paragraphStyle] = storage.attribute(.paragraphStyle, at: insertAt - 1, effectiveRange: nil)
             out.append(NSAttributedString(string: "\n", attributes: nl))
         }
-        out.append(NSAttributedString(string: text + "\n", attributes: RichStyle.typingAttributes(for: .body, inDetails: inDetails)))
+        out.append(NSAttributedString(string: plain + "\n", attributes: RichStyle.typingAttributes(for: .body, inDetails: inDetails)))
         return (insertAt, out)
     }
 
@@ -414,7 +417,7 @@ extension RichTextView {
     func setCodeLanguage(to lang: String) {
         guard let block = (layoutManager as? RichLayoutManager)?.codeBlock(at: selectedRange().location) else { return }
         // 只换语言：列表、折叠块等属性和缩进都不动
-        changeAttributes(in: block) { old in
+        changeAttributes(in: block, releaseHTMLAnchor: false) { old in
             guard old[DMKey.code] != nil else { return old }
             var a = old
             a[DMKey.code] = lang

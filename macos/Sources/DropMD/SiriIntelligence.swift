@@ -980,17 +980,75 @@ enum ImageTextExtractor {
         return joined.isEmpty ? nil : joined
     }
 
-    private static func loadCGImage(at url: URL) -> CGImage? {
-        if let image = NSImage(contentsOf: url),
-           let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            return cg
+    private static let maxBitmapSide = 4000
+    private static let maxFileBytes = 50 * 1024 * 1024
+
+    /// 读取图片或 PDF 首页用于 OCR，限制文件大小并将长边缩放到不超过 4000 像素
+    static func loadCGImage(at url: URL) -> CGImage? {
+        // 先检查普通文件与体积上限，防止读取超大文件或特殊文件卡住
+        guard let values = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize, size <= maxFileBytes else { return nil }
+
+        let isPDFExt = url.pathExtension.lowercased() == "pdf"
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            let isPDF = isPDFExt || CGImageSourceGetType(source) == "com.adobe.pdf" as CFString
+            if isPDF {
+                return renderPDF(at: url)
+            }
+            if let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxBitmapSide,
+                kCGImageSourceShouldCacheImmediately: false,
+            ] as CFDictionary) {
+                return downscaleIfNeeded(thumb)
+            }
         }
+        if isPDFExt {
+            return renderPDF(at: url)
+        }
+        if let image = NSImage(contentsOf: url) {
+            var rect = NSRect(origin: .zero, size: image.size)
+            let longest = max(rect.width, rect.height)
+            if longest > CGFloat(maxBitmapSide) {
+                let ratio = CGFloat(maxBitmapSide) / longest
+                rect.size = NSSize(width: max(1, floor(rect.width * ratio)), height: max(1, floor(rect.height * ratio)))
+            }
+            let cg = (rect.width > 0 && rect.height > 0)
+                ? image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+                : image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            if let cg { return downscaleIfNeeded(cg) }
+        }
+        return renderPDF(at: url)
+    }
+
+    /// 兜底缩放超过长边上限的位图
+    private static func downscaleIfNeeded(_ cg: CGImage) -> CGImage? {
+        let longest = max(cg.width, cg.height)
+        guard longest > maxBitmapSide else { return cg }
+        let scale = CGFloat(maxBitmapSide) / CGFloat(longest)
+        let w = min(maxBitmapSide, max(1, Int(round(CGFloat(cg.width) * scale))))
+        let h = min(maxBitmapSide, max(1, Int(round(CGFloat(cg.height) * scale))))
+        guard let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
+    }
+
+    /// 将 PDF 首页渲染为位图，默认 2 倍清晰度但长边不超过 4000 像素
+    private static func renderPDF(at url: URL) -> CGImage? {
         guard let data = try? Data(contentsOf: url),
               let pdf = NSPDFImageRep(data: data) else { return nil }
         let bounds = pdf.bounds
-        let scale: CGFloat = 2
-        let w = max(1, Int(ceil(bounds.width * scale)))
-        let h = max(1, Int(ceil(bounds.height * scale)))
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let scale = min(2, CGFloat(maxBitmapSide) / max(bounds.width, bounds.height))
+        let w = min(maxBitmapSide, max(1, Int(ceil(bounds.width * scale))))
+        let h = min(maxBitmapSide, max(1, Int(ceil(bounds.height * scale))))
         guard let ctx = CGContext(
             data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),

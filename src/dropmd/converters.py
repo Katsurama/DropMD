@@ -89,22 +89,42 @@ def _free_images_name(dst: Path) -> str:
     return name
 
 
-def _publish_media(src: Path, dst: Path) -> None:
+def _publish_media(src: Path, dst: Path) -> list[int] | None:
     # POSIX rename alone silently replaces an existing empty directory.
+    src_id = _entry_id(src.lstat())
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "darwin":
         ok = libc.renamex_np(os.fsencode(src), os.fsencode(dst), ctypes.c_uint(0x4))  # RENAME_EXCL
     else:
         ok = libc.renameat2(-100, os.fsencode(src), -100, os.fsencode(dst), ctypes.c_uint(1))  # AT_FDCWD, RENAME_NOREPLACE
-    if ok != 0:
-        err = ctypes.get_errno()
-        if err not in (errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
-            raise OSError(err, os.strerror(err), str(dst))
-        # exFAT / FAT / SMB 不支持排他重命名，建新目录后逐项移入以防覆盖已有目录
-        os.mkdir(dst)
-        for child in src.iterdir():
+    if ok == 0:
+        return src_id
+    err = ctypes.get_errno()
+    if err not in (errno.ENOTSUP, errno.EINVAL, errno.ENOSYS):
+        raise OSError(err, os.strerror(err), str(dst))
+    # exFAT / FAT / SMB 不支持排他重命名，建新目录后逐项移入以防覆盖已有目录
+    os.mkdir(dst)
+    dst_id = _entry_id(dst.lstat())
+    moved: dict[str, list[int]] = {}
+    try:
+        for child in list(src.iterdir()):
+            # 移入前记录文件/目录标识，半途失败时只清理本次实际移入的条目
+            cid = _entry_id(child.lstat())
+            if cid is not None:
+                moved[child.name] = cid
+                if len(cid) == 2:
+                    for p in child.rglob("*"):
+                        pid = _entry_id(p.lstat())
+                        if pid is not None:
+                            moved[p.relative_to(src).as_posix()] = pid
             os.rename(child, dst / child.name)
         os.rmdir(src)
+    except BaseException:
+        if dst_id is not None:
+            with suppress(OSError):
+                _remove_owned_media(dst, moved, dst_id)
+        raise
+    return dst_id
 
 
 def _entry_id(st: os.stat_result) -> list[int] | None:
@@ -158,15 +178,15 @@ def _commit(tmp: Path, dst: Path, media: Path) -> None:
 
     # Old media can still be linked from other documents. Never reuse or delete it.
     published = dst.parent / media.name
-    root_id = _entry_id(media.lstat())
+    published_id = None
     try:
-        _publish_media(media, published)
+        published_id = _publish_media(media, published)
         tmp.replace(dst)
     finally:
         # If rename committed the Markdown, it already references published images even if stopped now.
-        if tmp.exists() and not media.exists():
+        if published_id is not None and tmp.exists():
             with suppress(OSError):
-                _remove_owned_media(published, entries, root_id)
+                _remove_owned_media(published, entries, published_id)
 
 
 def _check_paths(src: Path, dst: Path) -> None:

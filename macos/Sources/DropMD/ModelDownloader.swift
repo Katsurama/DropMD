@@ -50,6 +50,7 @@ final class ModelDownloader: @unchecked Sendable {
     private let session: URLSession
     private let lock = NSLock()
     private var currentTask: URLSessionTask?
+    private var retryTask: Task<Void, Error>?
     private var cancelled = false
 
     init() {
@@ -70,8 +71,11 @@ final class ModelDownloader: @unchecked Sendable {
         lock.lock()
         cancelled = true
         let t = currentTask
+        let r = retryTask
+        retryTask = nil
         lock.unlock()
         t?.cancel()
+        r?.cancel()
     }
 
     private var isCancelled: Bool {
@@ -86,15 +90,41 @@ final class ModelDownloader: @unchecked Sendable {
             .joined(separator: "/")
     }
 
+    /// 重试前的退避等待；支持 cancel() 与任务取消立即打断
+    private func sleepForRetry(_ delay: TimeInterval) async throws {
+        let sleepTask: Task<Void, Error>? = lock.withLock {
+            guard !cancelled else { return nil }
+            let task = Task.detached {
+                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            retryTask = task
+            return task
+        }
+        guard let sleepTask else { throw CancellationError() }
+        defer {
+            lock.withLock {
+                if retryTask == sleepTask { retryTask = nil }
+            }
+        }
+        try await withTaskCancellationHandler {
+            try await sleepTask.value
+        } onCancel: {
+            sleepTask.cancel()
+        }
+        if isCancelled || Task.isCancelled { throw CancellationError() }
+    }
+
     /// 对限流（429）、服务器临时错误（5xx）和网络波动自动重试，最多 4 次
-    private func withRetry<T>(_ what: String, _ body: () async throws -> T) async throws -> T {
+    func withRetry<T>(_ what: String, _ body: () async throws -> T) async throws -> T {
         var attempt = 0
         while true {
+            if isCancelled || Task.isCancelled { throw CancellationError() }
             do {
                 return try await body()
             } catch {
                 attempt += 1
-                if isCancelled || attempt >= 4 { throw error }
+                if isCancelled || Task.isCancelled { throw CancellationError() }
+                if attempt >= 4 { throw error }
                 var delay = Double(attempt * attempt) * 5 // 5s、20s、45s
                 switch error {
                 case DownloadError.http(let code, _) where code == 429 || code >= 500:
@@ -104,7 +134,7 @@ final class ModelDownloader: @unchecked Sendable {
                 default:
                     throw error
                 }
-                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                try await sleepForRetry(delay)
             }
         }
     }
@@ -199,7 +229,7 @@ final class ModelDownloader: @unchecked Sendable {
             let final = modelsDir.appendingPathComponent(c.folder, isDirectory: true)
             try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
             for f in files {
-                if isCancelled { throw CancellationError() }
+                if isCancelled || Task.isCancelled { throw CancellationError() }
                 let dest = partial.appendingPathComponent(f.rfilename)
                 // 断点续传（按文件）：已存在且校验通过的文件不再下载
                 if FileManager.default.fileExists(atPath: dest.path), (try? Self.verify(dest, sibling: f)) != nil {

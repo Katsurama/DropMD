@@ -319,6 +319,75 @@ if src.read_bytes() == b'warn':
             self.assertEqual(list(existing.iterdir()), [])
             self.assertTrue((staged / "image1.png").is_file())
 
+    def test_enotsup_fallback_rolls_back_media_when_replace_fails(self):
+        def fail_enotsup(*_a):
+            ctypes.set_errno(errno.ENOTSUP)
+            return -1
+
+        fake_libc = SimpleNamespace(renamex_np=fail_enotsup, renameat2=fail_enotsup)
+        with patch.object(conv.ctypes, "CDLL", return_value=fake_libc):
+            self.run_markitdown()
+            old = self.exported_image()
+            old_md = self.dst.read_bytes()
+            with patch.object(Path, "replace", side_effect=PermissionError("fail replace")):
+                with self.assertRaises(PermissionError):
+                    self.run_markitdown(IMAGE * 2)
+        self.assertEqual(self.dst.read_bytes(), old_md)
+        self.assertEqual(old.read_bytes(), b"hi")
+        self.assertEqual(list(self.root.glob("*_images*")), [old.parent])
+        self.assert_no_stage()
+
+    def test_enotsup_fallback_rolls_back_partial_move_and_keeps_foreign_files(self):
+        def fail_enotsup(*_a):
+            ctypes.set_errno(errno.ENOTSUP)
+            return -1
+
+        fake_libc = SimpleNamespace(renamex_np=fail_enotsup, renameat2=fail_enotsup)
+        real_rename = os.rename
+
+        # 情况 A：半途失败时全部已移入文件与新建目录都应回滚
+        self.dst.write_text("old")
+        calls = 0
+
+        def fail_second_rename(src_arg, dst_arg):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise PermissionError("partial move")
+            return real_rename(src_arg, dst_arg)
+
+        with patch.object(conv.ctypes, "CDLL", return_value=fake_libc), \
+             patch.object(conv.os, "rename", side_effect=fail_second_rename):
+            with self.assertRaises(PermissionError):
+                self.run_markitdown(IMAGE * 2)
+        self.assertEqual(self.dst.read_text(), "old")
+        self.assertEqual(list(self.root.glob("*_images*")), [])
+        self.assert_no_stage()
+
+        # 情况 B：目录里出现了第三方文件时，只清理本次移入的文件并保留第三方文件
+        calls = 0
+        moved_name = None
+
+        def fail_after_foreign_file(src_arg, dst_arg):
+            nonlocal calls, moved_name
+            calls += 1
+            if calls == 1:
+                moved_name = Path(dst_arg).name
+                real_rename(src_arg, dst_arg)
+                (Path(dst_arg).parent / "keep.txt").write_bytes(b"user")
+                return
+            raise PermissionError("partial move with foreign file")
+
+        with patch.object(conv.ctypes, "CDLL", return_value=fake_libc), \
+             patch.object(conv.os, "rename", side_effect=fail_after_foreign_file):
+            with self.assertRaises(PermissionError):
+                self.run_markitdown(IMAGE * 2)
+        media_dir = self.root / "报告_1_images"
+        self.assertTrue(media_dir.is_dir())
+        self.assertFalse((media_dir / moved_name).exists())
+        self.assertEqual((media_dir / "keep.txt").read_bytes(), b"user")
+        self.assert_no_stage()
+
     def test_images_prefix_sanitizes_colon_and_caps_utf8_bytes(self):
         self.assertEqual(conv._images_prefix(Path("Q1:Q2.md")), "Q1_Q2_images")
         long_stem = "汉" * 83
@@ -435,6 +504,205 @@ fi
                 subprocess.run([binary, root, "-mode", "hq", "-outputCustom", "NO"], check=True, timeout=12)
             finally:
                 (root / "release").touch()  # Don't leave the fake status process waiting if the test itself fails.
+
+    def test_model_downloader_cancel_during_retry_backoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            main = root / "main.swift"
+            main.write_text('''import Foundation
+
+private final class AttemptCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _attempts = 0
+    var attempts: Int {
+        get { lock.withLock { _attempts } }
+        set { lock.withLock { _attempts = newValue } }
+    }
+    func inc() -> Int { lock.withLock { _attempts += 1; return _attempts } }
+}
+
+@main
+struct RetryCancelTest {
+    static func main() async throws {
+        // 1. 测试调用 downloader.cancel() 能立即打断 30 秒退避等待
+        let d1 = ModelDownloader()
+        let b1 = AttemptCounter()
+        let task1 = Task {
+            try await d1.withRetry("test") {
+                _ = b1.inc()
+                throw ModelDownloader.DownloadError.http(429, "test")
+            }
+        }
+        for _ in 0..<200 where b1.attempts == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        precondition(b1.attempts == 1, "retry did not start")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let t0 = CFAbsoluteTimeGetCurrent()
+        d1.cancel()
+        do {
+            _ = try await task1.value
+            fatalError("expected cancellation error")
+        } catch is CancellationError {
+        } catch let e as URLError where e.code == .cancelled {
+        }
+        let elapsed1 = CFAbsoluteTimeGetCurrent() - t0
+        precondition(elapsed1 < 2.0, "cancel() took too long: \\(elapsed1)s")
+        precondition(b1.attempts == 1, "unexpected attempts1: \\(b1.attempts)")
+
+        // 2. 测试取消外层 Swift Task 也能立即打断退避等待
+        let d2 = ModelDownloader()
+        let b2 = AttemptCounter()
+        let task2 = Task {
+            try await d2.withRetry("test") {
+                _ = b2.inc()
+                throw ModelDownloader.DownloadError.http(503, "test")
+            }
+        }
+        for _ in 0..<200 where b2.attempts == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        precondition(b2.attempts == 1, "retry2 did not start")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let t1 = CFAbsoluteTimeGetCurrent()
+        task2.cancel()
+        let result2 = await task2.result
+        if case .success = result2 {
+            fatalError("expected task2 cancellation")
+        }
+        let elapsed2 = CFAbsoluteTimeGetCurrent() - t1
+        precondition(elapsed2 < 2.0, "task2.cancel() took too long: \\(elapsed2)s")
+        precondition(b2.attempts == 1, "unexpected attempts2: \\(b2.attempts)")
+        print("ok   ModelDownloader 退避等待期间 cancel() 和 Task.cancel() 都能立即停止")
+    }
+}
+''')
+            binary = root / "retry_cancel_test"
+            app = Path("macos/Sources/DropMD")
+            subprocess.run(["swiftc", "-parse-as-library", "-module-cache-path", root / "ModuleCache",
+                            "-o", binary, main, app / "Engine.swift", app / "ModelDownloader.swift"],
+                           check=True, timeout=120)
+            subprocess.run([binary], check=True, timeout=5)
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "requires macOS Swift SDK")
+class RemoteImagesDownloadTests(unittest.TestCase):
+    def test_download_reads_chunks_and_enforces_limits(self):
+        import http.server
+        import struct
+        import threading
+
+        # 不应再逐字节读取响应体
+        src_text = Path("macos/Sources/DropMD/RemoteImages.swift").read_text(encoding="utf-8")
+        self.assertNotIn("session.bytes(for:", src_text)
+        self.assertNotIn("for try await byte in", src_text)
+
+        w, h = 200, 200
+        pixel_bytes = w * h * 3
+        bmp = (
+            struct.pack("<2sIHHI", b"BM", 54 + pixel_bytes, 0, 0, 54)
+            + struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, pixel_bytes, 2835, 2835, 0, 0)
+            + (b"\x7f" * pixel_bytes)
+        )
+        max_bytes = 10 << 20
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                self.close_connection = True
+                try:
+                    if self.path == "/ok.bmp":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/bmp")
+                        self.send_header("Content-Length", str(len(bmp)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(bmp)
+                    elif self.path == "/too-big-header.bmp":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/bmp")
+                        self.send_header("Content-Length", str(max_bytes + 1))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(b"\x00" * 65536)
+                    elif self.path == "/too-big-chunked.bmp":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/bmp")
+                        self.send_header("Transfer-Encoding", "chunked")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        chunk = b"\x00" * 65536
+                        frame = f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n"
+                        for _ in range((max_bytes // len(chunk)) + 16):
+                            self.wfile.write(frame)
+                            self.wfile.flush()
+                        self.wfile.write(b"0\r\n\r\n")
+                    elif self.path == "/not-found.bmp":
+                        body = b"missing"
+                        self.send_response(404)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                    elif self.path == "/not-image.txt":
+                        body = b"not an image"
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/plain")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
+                    elif self.path == "/bad-redirect":
+                        self.send_response(302)
+                        self.send_header("Location", "file:///etc/hosts")
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                main = root / "main.swift"
+                main.write_text('''import AppKit
+
+@main
+struct RemoteImagesTest {
+    static func main() async {
+        let base = CommandLine.arguments[1]
+        let expectedLen = Int(CommandLine.arguments[2])!
+        let ok = await RemoteImages.download(URL(string: "\\(base)/ok.bmp")!)
+        precondition(ok != nil, "ok.bmp failed")
+        precondition(ok!.1 == expectedLen, "unexpected byte count: \\(ok!.1)")
+        precondition(ok!.0.size.width > 0 && ok!.0.size.height > 0, "invalid image size")
+
+        for path in ["/too-big-header.bmp", "/too-big-chunked.bmp", "/not-found.bmp", "/not-image.txt", "/bad-redirect"] {
+            let res = await RemoteImages.download(URL(string: base + path)!)
+            precondition(res == nil, "expected nil for \\(path)")
+        }
+        print("ok   RemoteImages 分块下载与大小/类型/重定向校验全部通过")
+    }
+}
+''')
+                binary = root / "remote_images_test"
+                subprocess.run(
+                    ["swiftc", "-O", "-parse-as-library", "-module-cache-path", root / "ModuleCache",
+                     "-o", binary, main, "macos/Sources/DropMD/RemoteImages.swift"],
+                    check=True, timeout=120,
+                )
+                subprocess.run([binary, f"http://127.0.0.1:{port}", str(len(bmp))], check=True, timeout=15)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
