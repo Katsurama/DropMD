@@ -3460,6 +3460,35 @@ do {
         check("整批改成待办", md(tv), "- [ ] foo\n- [ ] bar\n- [ ] baz\n")
         check("整批改样式只通知一次", "\(w.calls)", "1")
     }
+    // 图片里识出的文字：插在图片所在段落（表格、HTML 块整个）之后，折叠块里的留在折叠块里
+    for (src, want) in [
+        ("前\n\n![i](pic.png)\n\n后\n", "前\n\n![i](pic.png)\n\n识出\n\n后\n"),
+        ("| A | B |\n| --- | --- |\n| ![i](pic.png) | 2 |\n\n后\n", "| A | B |\n| --- | --- |\n| ![i](pic.png) | 2 |\n\n识出\n\n后\n"),
+        ("<details>\n<summary>S</summary>\n\n![i](pic.png)\n\n后\n</details>\n", "<details>\n<summary>S</summary>\n\n![i](pic.png)\n\n识出\n\n后\n\n</details>\n"),
+        ("<div align=\"center\">\n<p><img src=\"pic.png\" alt=\"i\"></p>\n<p>B</p>\n</div>\n\n后\n", "<div align=\"center\">\n<p><img src=\"pic.png\" alt=\"i\"></p>\n<p>B</p>\n</div>\n\n识出\n\n后\n"),
+        ("1. ![i](pic.png)\n2. 二\n\n后\n", "1. ![i](pic.png)\n2. 二\n\n识出\n\n后\n"),
+        ("> [!NOTE]\n> ![i](pic.png)\n> 说明\n\n后\n", "> [!NOTE]\n> ![i](pic.png)\n> 说明\n\n识出\n\n后\n"),
+        ("| A | B |\n| --- | --- |\n| ![i](pic.png) | 2 |", "| A | B |\n| --- | --- |\n| ![i](pic.png) | 2 |\n\n识出\n"),
+    ] {
+        let tv = makeView(src)
+        var image: NSRange?
+        tv.textStorage!.enumerateAttribute(DMKey.image, in: NSRange(location: 0, length: tv.textStorage!.length)) { v, r, stop in
+            if v != nil { image = r; stop.pointee = true }
+        }
+        guard let image else { check("识字找到图片 \(src.prefix(8))", "nil", "image"); continue }
+        let (at, s) = tv.imageTextInsertion("识出", after: image)
+        tv.replace(NSRange(location: at, length: 0), with: s)
+        check("识字插入位置 \(src.prefix(8).replacingOccurrences(of: "\n", with: " "))", md(tv), want)
+    }
+    // 双页光标对位：CRLF 换行和 LF 一样算
+    for eol in ["\n", "\r\n"] {
+        let name = eol == "\n" ? "LF" : "CRLF"
+        check("光标在下一行开头 \(name)", "\(RichBridge.renderedLength(ofSourcePrefix: "第一行" + eol))", "4")
+        check("软换行后的光标 \(name)", "\(RichBridge.renderedLength(ofSourcePrefix: "abc<br>"))", "4")
+        check("软换行后下一行开头 \(name)", "\(RichBridge.renderedLength(ofSourcePrefix: "abc<br>" + eol))", "5")
+        check("缩进列表项单行 \(name)", "\(RichBridge.renderedLength(ofSourcePrefix: "    - 项"))", "1")
+        check("多行不去缩进 \(name)", "\(RichBridge.renderedLength(ofSourcePrefix: "a" + eol + "    - 项"))", "\(RichBridge.renderedLength(ofSourcePrefix: "a\n    - 项"))")
+    }
 print(failures == 0 ? "全部通过" : "失败 \(failures) 项")
     if failures > 0 { exit(1) }
 }

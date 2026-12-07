@@ -205,6 +205,24 @@ enum RichBridge {
         return out
     }
 
+    /// 一块原文从开头到光标的这一段，在单页里排出来有多少字（双页把左边的光标对到右边）。
+    /// 原文里的 ** []() 等符号右边没有，按这样算普通文字是准的。换行可能是 \r\n（Swift 里算一个字符，不等于 "\n"），按最后一个 \n 判断；<br> 排出的软换行不算
+    static func renderedLength(ofSourcePrefix source: String) -> Int {
+        var prefix = source
+        // 嵌套列表项单行去掉缩进再试排，避免单独排一行时 4 格以上缩进被当成缩进代码块
+        if !prefix.unicodeScalars.contains("\n") {
+            let trimmed = prefix.replacingOccurrences(of: #"^[ \t]+"#, with: "", options: .regularExpression)
+            if trimmed.range(of: #"^([-*+]|\d{1,9}[.)])(?:[ \t]|$)"#, options: .regularExpression) != nil {
+                prefix = trimmed
+            }
+        }
+        var rendered = attributed(markdown: prefix, baseURL: nil).string
+        while rendered.unicodeScalars.last == "\n" { rendered.unicodeScalars.removeLast() }
+        // 光标在一行开头（前面是换行）：排出来的字后面本来就有分段
+        let extra = prefix.unicodeScalars.last == "\n" && !rendered.isEmpty ? 1 : 0
+        return (rendered as NSString).length + extra
+    }
+
     /// 把一段内容标记为折叠块中的内容，并增加缩进
     static func markInDetails(_ s: NSMutableAttributedString) {
         let whole = NSRange(location: 0, length: s.length)

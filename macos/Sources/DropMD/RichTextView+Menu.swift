@@ -298,17 +298,56 @@ extension RichTextView {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(extracted, forType: .string)
 
-                let ns = storage.string as NSString
-                let para = ns.paragraphRange(for: r)
-                let hasTrailingNewline = para.length > 0 && ns.character(at: NSMaxRange(para) - 1) == 10
-                let insertAt = NSMaxRange(para)
-                let prefix = hasTrailingNewline ? "" : "\n"
-                let bodyAttrs = RichStyle.typingAttributes(for: .body)
-                let insertion = NSMutableAttributedString(string: prefix + extracted + "\n", attributes: bodyAttrs)
-                self.replace(NSRange(location: insertAt, length: 0), with: insertion, caret: insertAt + insertion.length)
+                let (insertAt, insertion) = self.imageTextInsertion(extracted, after: r)
+                // 光标停在插入的文字末尾（不跳到下一段：插在收起的折叠块末尾时，跳出去就看不到新文字了）
+                self.replace(NSRange(location: insertAt, length: 0), with: insertion, caret: insertAt + insertion.length - 1)
                 self.refreshTypingAttributes()
             }
         }
+    }
+
+    /// 图片里识出的文字插在哪、带什么样式：图片所在段落之后；在表格、多段 HTML 块、列表、引用里时插到整个表格、整块、
+    /// 整个列表、整段引用之后，否则会把它们从中间断开；在折叠块里时文字也留在折叠块里
+    func imageTextInsertion(_ text: String, after image: NSRange) -> (Int, NSAttributedString) {
+        guard let storage = textStorage, storage.length > 0 else {
+            return (0, NSAttributedString(string: text + "\n", attributes: RichStyle.typingAttributes(for: .body)))
+        }
+        let ns = storage.string as NSString
+        let at = min(image.location, storage.length - 1)
+        var block = ns.paragraphRange(for: NSRange(location: at, length: 0))
+        if let table = (layoutManager as? RichLayoutManager)?.tableRange(around: image, in: storage) {
+            block = NSUnionRange(block, table)
+        }
+        var html = NSRange()
+        if storage.attribute(DMKey.htmlBlockID, at: at, longestEffectiveRange: &html, in: NSRange(location: 0, length: storage.length)) != nil {
+            block = NSUnionRange(block, ns.paragraphRange(for: html))
+        }
+        // 列表、引用：接着往后跳过同一个列表（含列表项里的代码块）、同一段引用
+        let first = storage.attributes(at: at, effectiveRange: nil)
+        let inDetails = first[DMKey.inDetails] != nil
+        let kind = RichBridge.kind(of: first)
+        if kind.isList || kind == .quote {
+            while NSMaxRange(block) < storage.length {
+                let next = ns.paragraphRange(for: NSRange(location: NSMaxRange(block), length: 0))
+                let a = storage.attributes(at: next.location, effectiveRange: nil)
+                let k = RichBridge.kind(of: a)
+                guard next.length > 0, (a[DMKey.inDetails] != nil) == inDetails,
+                      kind.isList ? (k.isList || a[DMKey.listCode] != nil) : (k == .quote && a[DMKey.callout] == nil && RichLayoutManager.sameQuote(first, a))
+                else { break }
+                block = NSUnionRange(block, next)
+            }
+        }
+        let insertAt = NSMaxRange(block)
+        let ends = insertAt > 0 && [0x0A, 0x2029].contains(ns.character(at: insertAt - 1))
+        let out = NSMutableAttributedString()
+        if !ends {
+            // 补的换行属于前面那一段：带它自己的段落样式（表格格子、列表项），不带正文样式
+            var nl = newlineAttributes(at: insertAt - 1)
+            nl[.paragraphStyle] = storage.attribute(.paragraphStyle, at: insertAt - 1, effectiveRange: nil)
+            out.append(NSAttributedString(string: "\n", attributes: nl))
+        }
+        out.append(NSAttributedString(string: text + "\n", attributes: RichStyle.typingAttributes(for: .body, inDetails: inDetails)))
+        return (insertAt, out)
     }
 
     @objc func translateSelectedText(_ sender: Any?) {

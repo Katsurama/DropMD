@@ -496,19 +496,7 @@ final class EditorController: ObservableObject {
         let ns = tv.string as NSString
         let start = lineStart(map[entry].line, in: ns)
         guard location >= start else { return range.location }
-        var prefix = ns.substring(with: NSRange(location: start, length: location - start))
-        // 嵌套列表项单行去掉缩进再试排，避免单独排一行时 4 格以上缩进被当成缩进代码块
-        if !prefix.contains("\n") {
-            let trimmed = prefix.replacingOccurrences(of: #"^[ \t]+"#, with: "", options: .regularExpression)
-            if trimmed.range(of: #"^([-*+]|\d{1,9}[.)])(?:[ \t]|$)"#, options: .regularExpression) != nil {
-                prefix = trimmed
-            }
-        }
-        var rendered = RichBridge.attributed(markdown: prefix, baseURL: nil).string
-        while rendered.hasSuffix("\n") { rendered.removeLast() }
-        // 光标在一行开头（前面是换行）：排出来的字后面本来就有分段
-        let extra = prefix.hasSuffix("\n") && !rendered.isEmpty ? 1 : 0
-        let offset = (rendered as NSString).length + extra
+        let offset = RichBridge.renderedLength(ofSourcePrefix: ns.substring(with: NSRange(location: start, length: location - start)))
         return min(range.location + offset, NSMaxRange(range) - 1)
     }
 
