@@ -329,6 +329,12 @@ struct EditorView: View {
                 .truncationMode(.middle)
                 .help(fileURL?.path ?? "")
             languageMenu
+            if editor.isExtractingImageText {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text("正在提取图片中的文字…")
+                }
+            }
             Spacer()
             StatusStatsView(editor: editor, selection: editor.selection)
         }

@@ -432,6 +432,7 @@
 "将 PDF、Word、Excel、PowerPoint 或网页文件转换为 Markdown。" = "將 PDF、Word、Excel、PowerPoint 或網頁檔案轉換為 Markdown。";
 "将文件转换为 Markdown" = "將檔案轉換為 Markdown";
 "提取图片中的文字" = "擷取圖片中的文字";
+"正在提取图片中的文字…" = "正在擷取圖片中的文字…";
 "新建 Markdown 文档" = "新增 Markdown 文件";
 "智能整理排版" = "智慧整理排版";
 "智能整理排版不可用" = "無法使用智慧整理排版";

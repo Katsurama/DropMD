@@ -67,6 +67,9 @@ final class RichTextView: NSTextView {
     var expandingRedraw = false
     var columnDrag: ColumnDrag?
     var rawNewlineAt: Int?   // YAML 信息、HTML 里刚按回车开出的空行（段落开头）：再按回车就到整块后面
+    var extractingImages: Set<String> = []   // 正在识别文字的图片路径，避免重复触发
+    var onExtractingImagesChange: ((Bool) -> Void)?
+    var recognizeImageText: @Sendable (URL) -> String? = ImageTextExtractor.recognizeText(at:)
 
     // MARK: - 页面外观：整个编辑区同一底色，文字在居中的版心中
 
@@ -309,6 +312,19 @@ final class RichTextView: NSTextView {
         get { super.typingAttributes }
         set {
             var newValue = newValue
+            let fromMathBlock = (newValue[DMKey.math] as? String).map(RichBridge.isMathBlock) == true
+            let afterMathBlock: Bool = {
+                guard newValue[DMKey.raw] != nil, let storage = textStorage, storage.length > 0 else { return false }
+                let loc = selectedRange().location
+                guard loc == storage.length else { return false }
+                let prevPara = paragraphRange(at: loc - 1)
+                return (storage.attribute(DMKey.math, at: prevPara.location, effectiveRange: nil) as? String)
+                    .map(RichBridge.isMathBlock) == true
+            }()
+            if fromMathBlock || afterMathBlock {
+                // 在公式块旁或文末公式块后输入的文字按普通正文处理，不继承原样样式
+                newValue = RichStyle.typingAttributes(for: .body, inDetails: newValue[DMKey.inDetails] != nil)
+            }
             newValue[DMKey.collapsed] = nil   // 在收起的标题末尾回车，新段落不应跟着“收起”
             newValue[DMKey.htmlHidden] = nil  // 不在隐藏容器标记段落里输入
             newValue[DMKey.math] = nil        // 在公式后输入的文字不是公式，否则保存时被写成公式原文

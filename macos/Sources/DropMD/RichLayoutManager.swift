@@ -421,14 +421,6 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             case .ordered(let d):
                 let glyph = glyphIndexForCharacter(at: para.location)
                 guard glyph < numberOfGlyphs else { continue }
-                let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                let baseline = location(forGlyphAt: glyph).y
-                let font = (attrs[.font] as? NSFont) ?? RichStyle.baseFont(for: .body)
-                let numFont = numFontCache[font.pointSize] ?? {
-                    let f = NSFont.monospacedDigitSystemFont(ofSize: font.pointSize * 0.94, weight: .regular)
-                    numFontCache[font.pointSize] = f
-                    return f
-                }()
                 let n: Int
                 if attrs[DMKey.start] == nil, let last = lastNumber[d], last.next == para.location, last.inDetails == inDetails {
                     n = last.n + 1
@@ -436,17 +428,46 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                     n = number(at: para.location, depth: d, in: storage)
                 }
                 lastNumber[d] = (loc, n, inDetails)
-                let marker = "\(n)."
-                let markerAttrs: [NSAttributedString.Key: Any] = [.font: numFont, .foregroundColor: NSColor.secondaryLabelColor]
-                let size = (marker as NSString).size(withAttributes: markerAttrs)
-                let right = origin.x + line.minX + shift + CGFloat(d + 1) * RichStyle.indent - 6
-                (marker as NSString).draw(at: NSPoint(x: right - size.width, y: origin.y + line.minY + baseline - numFont.ascender), withAttributes: markerAttrs)
+                if let rect = orderedNumberRect(at: para.location, depth: d, number: n, origin: origin) {
+                    let font = (attrs[.font] as? NSFont) ?? RichStyle.baseFont(for: .body)
+                    let markerAttrs: [NSAttributedString.Key: Any] = [
+                        .font: orderedNumberFont(for: font.pointSize),
+                        .foregroundColor: NSColor.secondaryLabelColor,
+                    ]
+                    ("\(n)." as NSString).draw(at: rect.origin, withAttributes: markerAttrs)
+                }
             case .task(let d, _):
                 if isTaskBox(para.location, in: storage) { drawTaskBox(at: para.location, depth: d, shift: shift, origin: origin) }
             default:
                 continue
             }
         }
+    }
+
+    private func orderedNumberFont(for pointSize: CGFloat) -> NSFont {
+        numFontCache[pointSize] ?? {
+            let f = NSFont.monospacedDigitSystemFont(ofSize: pointSize * 0.94, weight: .regular)
+            numFontCache[pointSize] = f
+            return f
+        }()
+    }
+
+    /// 有序列表编号在视图坐标系中的绘制矩形
+    func orderedNumberRect(at paraLocation: Int, depth: Int, number n: Int, origin: NSPoint) -> NSRect? {
+        guard let storage = textStorage, paraLocation < storage.length else { return nil }
+        let glyph = glyphIndexForCharacter(at: paraLocation)
+        guard glyph < numberOfGlyphs else { return nil }
+        let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let baseline = location(forGlyphAt: glyph).y
+        let attrs = storage.attributes(at: paraLocation, effectiveRange: nil)
+        let font = (attrs[.font] as? NSFont) ?? RichStyle.baseFont(for: .body)
+        let numFont = orderedNumberFont(for: font.pointSize)
+        let pad = textContainers.first?.lineFragmentPadding ?? 5
+        let shift = attrs[DMKey.inDetails] != nil ? RichStyle.detailsIndent : 0
+        let marker = "\(n)."
+        let size = (marker as NSString).size(withAttributes: [.font: numFont])
+        let right = origin.x + line.minX + pad + shift + CGFloat(depth + 1) * RichStyle.orderedIndent - 6
+        return NSRect(x: right - size.width, y: origin.y + line.minY + baseline - numFont.ascender, width: size.width, height: size.height)
     }
 
     private func drawSymbol(_ name: String, pointSize: CGFloat, weight: NSFont.Weight, color: NSColor,

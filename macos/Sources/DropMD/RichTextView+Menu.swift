@@ -71,6 +71,7 @@ extension RichTextView {
         let m = NSMenuItem(title: title, action: action, keyEquivalent: "")
         m.representedObject = object
         m.state = on ? .on : .off
+        m.isEnabled = action != nil
         m.target = self
         return m
     }
@@ -113,7 +114,9 @@ extension RichTextView {
                 if !isHTMLBlock {
                     items.append(menuItem(String(localized: "编辑替代文本…"), #selector(editImageAlt(_:)), NSValue(range: r)))
                 }
-                items.append(menuItem(String(localized: "提取图片中的文字"), file == nil ? nil : #selector(extractImageText(_:)), NSValue(range: r)))
+                let extracting = extractingImages.contains(path)
+                let extractTitle = extracting ? String(localized: "正在提取图片中的文字…") : String(localized: "提取图片中的文字")
+                items.append(menuItem(extractTitle, (file == nil || extracting) ? nil : #selector(extractImageText(_:)), NSValue(range: r)))
                 items.append(menuItem(String(localized: "在访达中显示"), file == nil ? nil : #selector(revealImage(_:)), file))
                 if !isHTMLBlock {
                     items.append(menuItem(String(localized: "删除图片"), #selector(deleteImage(_:)), NSValue(range: r)))
@@ -282,12 +285,30 @@ extension RichTextView {
               NSMaxRange(r) <= storage.length,
               let path = storage.attribute(DMKey.image, at: r.location, effectiveRange: nil) as? String,
               let file = imageFile(path) else { return }
+        guard extractingImages.insert(path).inserted else { return }
+        onExtractingImagesChange?(true)
+        let imageID = storage.attribute(DMKey.imageID, at: r.location, effectiveRange: nil) as? String
+        let recognize = recognizeImageText
 
         Task.detached(priority: .userInitiated) { [weak self] in
-            let extracted = ImageTextExtractor.recognizeText(at: file)
+            let extracted = recognize(file)
             await MainActor.run { [weak self] in
-                guard let self, let storage = self.textStorage, NSMaxRange(r) <= storage.length,
-                      (storage.attribute(DMKey.image, at: r.location, effectiveRange: nil) as? String) == path else { return }
+                guard let self else { return }
+                self.extractingImages.remove(path)
+                self.onExtractingImagesChange?(!self.extractingImages.isEmpty)
+                guard let storage = self.textStorage else { return }
+                let targetRange: NSRange? = {
+                    if let imageID {
+                        var found: NSRange?
+                        storage.enumerateAttribute(DMKey.imageID, in: NSRange(location: 0, length: storage.length)) { v, sub, stop in
+                            if (v as? String) == imageID { found = sub; stop.pointee = true }
+                        }
+                        return found
+                    }
+                    return NSMaxRange(r) <= storage.length
+                        && (storage.attribute(DMKey.image, at: r.location, effectiveRange: nil) as? String) == path ? r : nil
+                }()
+                guard let targetRange else { return }
                 guard let extracted else {
                     let alert = NSAlert()
                     alert.messageText = String(localized: "未在图片中识别到文字")
@@ -298,7 +319,7 @@ extension RichTextView {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(extracted, forType: .string)
 
-                let (insertAt, insertion) = self.imageTextInsertion(extracted, after: r)
+                let (insertAt, insertion) = self.imageTextInsertion(extracted, after: targetRange)
                 // 光标停在插入的文字末尾（不跳到下一段：插在收起的折叠块末尾时，跳出去就看不到新文字了）
                 self.replace(NSRange(location: insertAt, length: 0), with: insertion, caret: insertAt + insertion.length - 1)
                 self.refreshTypingAttributes()

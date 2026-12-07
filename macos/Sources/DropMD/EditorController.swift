@@ -188,6 +188,7 @@ final class EditorController: ObservableObject {
     var aiTitleTask: Task<Void, Never>?
     var editVersion: Int = 0
     var isAIFormatting = false
+    @Published var isExtractingImageText = false
     @Published var summaryBullets: [String] = []
     @Published var summaryIsSelection = false
     @Published var isSummarizing = false

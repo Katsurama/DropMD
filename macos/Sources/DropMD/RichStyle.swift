@@ -291,6 +291,7 @@ enum RichStyle {
     static let inlineCodeColor = NSColor.textColor   // 和正文一样全黑
     static let headingSizes: [CGFloat] = [30, 23, 19, 17, 15.5, 14.5]
     static let indent: CGFloat = 24
+    static let orderedIndent: CGFloat = 38   // 有序列表每级缩进，容纳三位数编号
     static let taskTodo = "☐"
     static let taskDone = "☑"
     static let italicObliqueness = 0.18   // 系统字体（苹方等）没有斜体，用倾斜代替
@@ -431,11 +432,15 @@ enum RichStyle {
             // 加上上一段的段距后，标题上方约 32 / 28 / 24 / 20，下方 14 / 12 / 10 / 10
             p.paragraphSpacingBefore = level == 1 ? 16 : level == 2 ? 12 : level == 3 ? 8 : 4
             p.paragraphSpacing = level == 1 ? 14 : level == 2 ? 12 : 10
-        case .bullet(let d), .ordered(let d):
+        case .bullet(let d):
             // 项目符号和编号由 RichLayoutManager 画在缩进区内，不是正文的一部分
             p.firstLineHeadIndent = CGFloat(d + 1) * indent
             p.headIndent = CGFloat(d + 1) * indent
             p.paragraphSpacing = 4   // 列表项之间只留一点（和 GitHub 一样 4）；整个列表结束后由 RichLayoutManager 补足段距
+        case .ordered(let d):
+            p.firstLineHeadIndent = CGFloat(d + 1) * orderedIndent
+            p.headIndent = CGFloat(d + 1) * orderedIndent
+            p.paragraphSpacing = 4
         case .task(let d, _):
             p.firstLineHeadIndent = CGFloat(d) * indent
             p.headIndent = CGFloat(d + 1) * indent   // 方框和后面的空格正好占一格缩进（RichLayoutManager），折行和第一行文字对齐

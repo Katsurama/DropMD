@@ -49,6 +49,7 @@ enum RichBridge {
 
         var lastRaw = false
         var listDepth = 0   // 上一个列表项的层级：列表项里的代码块缩进到它的文字下面
+        var listOrdered = false
         var quoteID: String?  // 当前这段引用的编号
         for (idx, block) in blocks.enumerated() {
             blockStart?(out.length)
@@ -57,7 +58,10 @@ enum RichBridge {
             } else {
                 quoteID = nil
             }
-            if case .line(let l) = block, let d = l.kind.listDepth { listDepth = d }
+            if case .line(let l) = block, let d = l.kind.listDepth {
+                listDepth = d
+                listOrdered = l.kind.isOrdered
+            }
 
             var renderedHTML: NSAttributedString?
             var isLiteralRawCard = false
@@ -129,8 +133,9 @@ enum RichBridge {
                         p.addAttribute(DMKey.listCode, value: listGap, range: NSRange(location: 0, length: p.length))
                         let style = (p.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
                         if let style {
-                            style.firstLineHeadIndent += CGFloat(listDepth + 1) * RichStyle.indent
-                            style.headIndent += CGFloat(listDepth + 1) * RichStyle.indent
+                            let step = listOrdered ? RichStyle.orderedIndent : RichStyle.indent
+                            style.firstLineHeadIndent += CGFloat(listDepth + 1) * step
+                            style.headIndent += CGFloat(listDepth + 1) * step
                             p.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: p.length))
                         }
                     }

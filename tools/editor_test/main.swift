@@ -3516,6 +3516,232 @@ do {
         check("缩进列表项单行 \(name)", "\(RichBridge.renderedLength(ofSourcePrefix: "    - 项"))", "1")
         check("多行不去缩进 \(name)", "\(RichBridge.renderedLength(ofSourcePrefix: "a" + eol + "    - 项"))", "\(RichBridge.renderedLength(ofSourcePrefix: "a\n    - 项"))")
     }
+    // 公式块前后粘贴纯文本/富文本、替换选区、折叠块内、及公式块后输入
+    do {
+        @MainActor func pastePlain(_ tv: RichTextView, _ text: String, at range: NSRange) {
+            let board = NSPasteboard(name: NSPasteboard.Name("DropMDTestMathBug1-\(ProcessInfo.processInfo.processIdentifier)"))
+            board.clearContents(); board.setString(text, forType: .string)
+            tv.setSelectedRange(range)
+            _ = tv.readSelection(from: board, type: .string)
+            board.releaseGlobally()
+        }
+        @MainActor func pasteRich(_ tv: RichTextView, fromMD: String, at range: NSRange) {
+            let from = makeView(fromMD)
+            let board = NSPasteboard(name: NSPasteboard.Name("DropMDTestMathRich-\(ProcessInfo.processInfo.processIdentifier)"))
+            board.clearContents()
+            from.setSelectedRange(NSRange(location: 0, length: (from.string as NSString).length))
+            _ = from.writeSelection(to: board, types: from.writablePasteboardTypes)
+            tv.setSelectedRange(range)
+            _ = tv.readSelection(from: board)
+            board.releaseGlobally()
+        }
+        @MainActor func isBodyParagraph(_ tv: RichTextView, substring: String) -> Bool {
+            let ns = tv.string as NSString
+            let loc = ns.range(of: substring).location
+            guard loc != NSNotFound else { return false }
+            let p = ns.paragraphRange(for: NSRange(location: loc, length: 0))
+            let a = tv.textStorage!.attributes(at: p.location, effectiveRange: nil)
+            let lm = tv.layoutManager as! RichLayoutManager
+            return RichBridge.kind(of: a) == .body && a[DMKey.raw] == nil && a[DMKey.math] == nil && lm.codeBlock(at: p.location) == nil
+        }
+
+        // 1) 光标在公式块后：多行纯文本粘贴
+        let tvAfter = makeView("$$\nx^2\n$$\n")
+        pastePlain(tvAfter, "粘贴甲\n粘贴乙", at: NSRange(location: 1, length: 0))
+        let p0After = (tvAfter.string as NSString).paragraphRange(for: NSRange(location: 0, length: 0))
+        let p0Str = (tvAfter.string as NSString).substring(with: p0After).trimmingCharacters(in: .newlines)
+        check("公式后粘贴多行",
+              "\(p0Str)|\(isBodyParagraph(tvAfter, substring: "粘贴甲"))|\(isBodyParagraph(tvAfter, substring: "粘贴乙"))|\(md(tvAfter))",
+              "\u{FFFC}|true|true|$$\nx^2\n$$\n\n粘贴甲\n\n粘贴乙\n")
+
+        // 2) 光标在公式块前：多行纯文本粘贴
+        let tvBefore = makeView("$$\nx^2\n$$\n")
+        pastePlain(tvBefore, "粘贴甲\n粘贴乙", at: NSRange(location: 0, length: 0))
+        check("公式前粘贴多行",
+              "\(isBodyParagraph(tvBefore, substring: "粘贴甲"))|\(isBodyParagraph(tvBefore, substring: "粘贴乙"))|\(md(tvBefore))",
+              "true|true|粘贴甲\n\n粘贴乙\n\n$$\nx^2\n$$\n")
+
+        // 3) 单行纯文本粘贴在公式前与公式后
+        let tvOneAfter = makeView("$$\nx^2\n$$\n")
+        pastePlain(tvOneAfter, "粘贴甲", at: NSRange(location: 1, length: 0))
+        check("公式后粘贴单行",
+              "\(isBodyParagraph(tvOneAfter, substring: "粘贴甲"))|\(md(tvOneAfter))",
+              "true|$$\nx^2\n$$\n\n粘贴甲\n")
+
+        let tvOneBefore = makeView("$$\nx^2\n$$\n")
+        pastePlain(tvOneBefore, "粘贴甲", at: NSRange(location: 0, length: 0))
+        check("公式前粘贴单行",
+              "\(isBodyParagraph(tvOneBefore, substring: "粘贴甲"))|\(md(tvOneBefore))",
+              "true|粘贴甲\n\n$$\nx^2\n$$\n")
+
+        // 4) DropMD richType 粘贴（多行与单行，前后）
+        let tvRichAfter = makeView("$$\nx^2\n$$\n")
+        pasteRich(tvRichAfter, fromMD: "粘贴甲\n\n粘贴乙\n", at: NSRange(location: 1, length: 0))
+        check("公式后 richType 多行",
+              "\(isBodyParagraph(tvRichAfter, substring: "粘贴甲"))|\(isBodyParagraph(tvRichAfter, substring: "粘贴乙"))|\(md(tvRichAfter))",
+              "true|true|$$\nx^2\n$$\n\n粘贴甲\n\n粘贴乙\n")
+
+        let tvRichBefore = makeView("$$\nx^2\n$$\n")
+        pasteRich(tvRichBefore, fromMD: "粘贴甲\n\n粘贴乙\n", at: NSRange(location: 0, length: 0))
+        check("公式前 richType 多行",
+              "\(isBodyParagraph(tvRichBefore, substring: "粘贴甲"))|\(isBodyParagraph(tvRichBefore, substring: "粘贴乙"))|\(md(tvRichBefore))",
+              "true|true|粘贴甲\n\n粘贴乙\n\n$$\nx^2\n$$\n")
+
+        let tvRichSingleAfter = makeView("$$\nx^2\n$$\n")
+        pasteRich(tvRichSingleAfter, fromMD: "单行\n", at: NSRange(location: 1, length: 0))
+        check("公式后 richType 单行",
+              "\(isBodyParagraph(tvRichSingleAfter, substring: "单行"))|\(md(tvRichSingleAfter))",
+              "true|$$\nx^2\n$$\n\n单行\n")
+
+        let tvRichSingleBefore = makeView("$$\nx^2\n$$\n")
+        pasteRich(tvRichSingleBefore, fromMD: "单行\n", at: NSRange(location: 0, length: 0))
+        check("公式前 richType 单行",
+              "\(isBodyParagraph(tvRichSingleBefore, substring: "单行"))|\(md(tvRichSingleBefore))",
+              "true|单行\n\n$$\nx^2\n$$\n")
+
+        // 5) 非空选区直接替换公式块
+        let tvReplaceOnly = makeView("$$\nx^2\n$$\n")
+        pastePlain(tvReplaceOnly, "粘贴甲\n粘贴乙", at: NSRange(location: 0, length: 1))
+        check("替换公式块",
+              "\(isBodyParagraph(tvReplaceOnly, substring: "粘贴甲"))|\(isBodyParagraph(tvReplaceOnly, substring: "粘贴乙"))|\(md(tvReplaceOnly))",
+              "true|true|粘贴甲\n\n粘贴乙\n")
+
+        let tvReplaceMid = makeView("$$\nx^2\n$$\n\n后\n")
+        pastePlain(tvReplaceMid, "粘贴甲\n粘贴乙", at: NSRange(location: 0, length: 1))
+        check("替换公式块保留后文",
+              "\(isBodyParagraph(tvReplaceMid, substring: "粘贴甲"))|\(isBodyParagraph(tvReplaceMid, substring: "粘贴乙"))|\(md(tvReplaceMid))",
+              "true|true|粘贴甲\n\n粘贴乙\n\n后\n")
+
+        // 6) 折叠块内公式块旁粘贴保留 inDetails
+        let tvDetails = makeView("<details>\n<summary>折叠</summary>\n\n$$\nx^2\n$$\n\n</details>\n")
+        let mathAt = (tvDetails.string as NSString).range(of: "\u{FFFC}").location
+        pastePlain(tvDetails, "粘贴甲\n粘贴乙", at: NSRange(location: mathAt + 1, length: 0))
+        let pastedLoc = (tvDetails.string as NSString).range(of: "粘贴甲").location
+        let inDetails = pastedLoc != NSNotFound && tvDetails.textStorage!.attribute(DMKey.inDetails, at: pastedLoc, effectiveRange: nil) != nil
+        check("折叠块内公式后粘贴保留折叠标记",
+              "\(inDetails)|\(isBodyParagraph(tvDetails, substring: "粘贴甲"))|\(md(tvDetails))",
+              "true|true|<details>\n<summary>折叠</summary>\n\n$$\nx^2\n$$\n\n粘贴甲\n\n粘贴乙\n\n</details>\n")
+
+        // 7) 公式块后打字不继承 raw / math
+        let tvType = makeView("$$\nx^2\n$$\n")
+        tvType.setSelectedRange(NSRange(location: 1, length: 0))
+        let hasRawAt1 = tvType.typingAttributes[DMKey.raw] != nil || tvType.typingAttributes[DMKey.math] != nil
+        tvType.setSelectedRange(NSRange(location: (tvType.string as NSString).length, length: 0))
+        let hasRawAtEOF = tvType.typingAttributes[DMKey.raw] != nil || tvType.typingAttributes[DMKey.math] != nil
+        type(tvType, "后记")
+        check("公式块后打字不继承 raw/math",
+              "\(hasRawAt1)|\(hasRawAtEOF)|\(isBodyParagraph(tvType, substring: "后记"))|\(md(tvType))",
+              "false|false|true|$$\nx^2\n$$\n\n后记\n")
+    }
+    // 连续两次提取图片文字：正在提取时忽略重复请求、菜单项显示进行中并禁用、完成后清状态（含无文字与图片已删除路径）
+    do {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dropmd-ocr-\(UUID().uuidString).png")
+        try! Data([0x89, 0x50, 0x4E, 0x47]).write(to: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let tv = makeView("![pic](\(tmp.lastPathComponent))\n")
+        tv.baseURL = tmp.deletingLastPathComponent()
+        let gate = DispatchSemaphore(value: 0)
+        let callLock = NSLock()
+        nonisolated(unsafe) var ocrCalls = 0
+        var busyStates: [Bool] = []
+        tv.onExtractingImagesChange = { busyStates.append($0) }
+        tv.recognizeImageText = { _ in
+            callLock.lock(); ocrCalls += 1; callLock.unlock()
+            gate.wait()
+            return "Hello OCR 12345"
+        }
+
+        var imgRange = NSRange(location: 0, length: 1)
+        tv.textStorage!.enumerateAttribute(DMKey.image, in: NSRange(location: 0, length: tv.textStorage!.length)) { v, r, stop in
+            if v != nil { imgRange = r; stop.pointee = true }
+        }
+        let item = tv.contextItems(hit: imgRange.location).first { $0.action == #selector(RichTextView.extractImageText(_:)) }!
+        tv.extractImageText(item)
+        tv.extractImageText(item)
+
+        let busyItem = tv.contextItems(hit: imgRange.location).first { $0.title == "正在提取图片中的文字…" }
+        let busyActive = busyStates
+        gate.signal()
+
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline && (!tv.extractingImages.isEmpty || busyStates.last != false) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let count = md(tv).components(separatedBy: "Hello OCR").count - 1
+        let restoredItem = tv.contextItems(hit: imgRange.location).first { $0.title == "提取图片中的文字" }
+        callLock.lock(); let totalCalls = ocrCalls; callLock.unlock()
+        check("提取进行中菜单禁用且忽略重复触发",
+              "\(busyItem != nil)|\(busyItem?.action == nil)|\(busyItem?.isEnabled == false)|\(busyActive)|\(totalCalls)|\(count)|\(tv.extractingImages.isEmpty)|\(busyStates)|\(restoredItem?.isEnabled == true)",
+              "true|true|true|[true]|1|1|true|[true, false]|true")
+
+        // 无文字与图片被删除路径：状态均应清零
+        let tvFail = makeView("![pic](\(tmp.lastPathComponent))\n")
+        tvFail.baseURL = tmp.deletingLastPathComponent()
+        let failWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        failWin.contentView?.addSubview(tvFail)
+        var failBusy: [Bool] = []
+        tvFail.onExtractingImagesChange = { failBusy.append($0) }
+        tvFail.recognizeImageText = { _ in nil }
+        let failItem = tvFail.contextItems(hit: 0).first { $0.action == #selector(RichTextView.extractImageText(_:)) }!
+        tvFail.extractImageText(failItem)
+        let failDeadline = Date().addingTimeInterval(5)
+        while Date() < failDeadline && (!tvFail.extractingImages.isEmpty || failBusy.last != false) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        if let sheet = failWin.attachedSheet { failWin.endSheet(sheet) }
+        failWin.close()
+
+        let tvDeleted = makeView("![pic](\(tmp.lastPathComponent))\n")
+        tvDeleted.baseURL = tmp.deletingLastPathComponent()
+        var delBusy: [Bool] = []
+        let delGate = DispatchSemaphore(value: 0)
+        tvDeleted.onExtractingImagesChange = { delBusy.append($0) }
+        tvDeleted.recognizeImageText = { _ in delGate.wait(); return "ignored" }
+        let delItem = tvDeleted.contextItems(hit: 0).first { $0.action == #selector(RichTextView.extractImageText(_:)) }!
+        tvDeleted.extractImageText(delItem)
+        tvDeleted.replace(NSRange(location: 0, length: (tvDeleted.string as NSString).length), with: NSAttributedString(string: "已删\n"))
+        delGate.signal()
+        let delDeadline = Date().addingTimeInterval(5)
+        while Date() < delDeadline && (!tvDeleted.extractingImages.isEmpty || delBusy.last != false) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        check("无文字或失败路径均清状态",
+              "\(tvFail.extractingImages.isEmpty)|\(failBusy)|\(tvDeleted.extractingImages.isEmpty)|\(delBusy)|\(md(tvDeleted))",
+              "true|[true, false]|true|[true, false]|已删\n")
+    }
+    // 有序列表每级缩进 38，两位数（10.）与三位数（999.）编号不超出文本容器左边界
+    do {
+        let doc = "10. tenth\n    10. nested\n\n999. max\n    999. nestedMax\n\n- bullet\n  - nestedBullet\n    10. orderedInBullet\n\n- [ ] task\n\n1. step\n\n   ```\n   code\n   ```\n"
+        let tv = makeView(doc)
+        tv.textContainerInset = NSSize(width: 32, height: 40)
+        let lm = tv.layoutManager as! RichLayoutManager
+        let container = tv.textContainer!
+        lm.ensureLayout(for: container)
+        let ns = tv.string as NSString
+        let origin = tv.textContainerOrigin
+        @MainActor func lineIndent(_ substr: String) -> (CGFloat, CGFloat) {
+            let loc = ns.range(of: substr).location
+            let p = tv.textStorage!.attribute(.paragraphStyle, at: loc, effectiveRange: nil) as! NSParagraphStyle
+            return (p.firstLineHeadIndent, p.headIndent)
+        }
+        @MainActor func numberMinX(_ substr: String, depth: Int, n: Int, at origin: NSPoint) -> CGFloat {
+            let paraLoc = ns.paragraphRange(for: NSRange(location: ns.range(of: substr).location, length: 0)).location
+            return lm.orderedNumberRect(at: paraLoc, depth: depth, number: n, origin: origin)!.minX
+        }
+        let d0_10 = numberMinX("tenth", depth: 0, n: 10, at: origin) >= origin.x
+        let d1_10 = numberMinX("nested\n", depth: 1, n: 10, at: origin) >= origin.x
+        let d0_999 = numberMinX("max\n", depth: 0, n: 999, at: origin) >= origin.x
+        let d1_999 = numberMinX("nestedMax", depth: 1, n: 999, at: origin) >= origin.x
+        let d2_mix = numberMinX("orderedInBullet", depth: 2, n: 10, at: origin) >= origin.x
+        let codeIndent = lineIndent("code").0 == RichStyle.codePadding + RichStyle.orderedIndent
+        tv.textContainerInset = .zero
+        lm.ensureLayout(for: container)
+        let zero999 = numberMinX("max\n", depth: 0, n: 999, at: tv.textContainerOrigin) >= tv.textContainerOrigin.x
+        check("有序列表缩进与 10./999. 编号位置",
+              "\(lineIndent("tenth"))|\(lineIndent("nested\n"))|\(lineIndent("bullet"))|\(lineIndent("nestedBullet"))|\(lineIndent("task"))|\(d0_10)|\(d1_10)|\(d0_999)|\(d1_999)|\(d2_mix)|\(codeIndent)|\(zero999)",
+              "(38.0, 38.0)|(76.0, 76.0)|(24.0, 24.0)|(48.0, 48.0)|(0.0, 24.0)|true|true|true|true|true|true|true")
+    }
 print(failures == 0 ? "全部通过" : "失败 \(failures) 项")
     if failures > 0 { exit(1) }
 }

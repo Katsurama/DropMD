@@ -82,6 +82,9 @@ struct RichTextEditor: NSViewRepresentable {
                 controller?.updateSelectionState(richFocused: focused)
             }
         }
+        tv.onExtractingImagesChange = { [weak controller] busy in
+            MainActor.assumeIsolated { controller?.isExtractingImageText = busy }
+        }
         // 双页：滚动右边时，左边的原文跟着滚（单页关闭通知以减少 120Hz 滚动派发开销）
         scroll.contentView.postsBoundsChangedNotifications = !controller.isRichMode
         context.coordinator.scrollObserver = NotificationCenter.default.addObserver(

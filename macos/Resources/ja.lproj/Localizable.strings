@@ -431,6 +431,7 @@
 "将 PDF、Word、Excel、PowerPoint 或网页文件转换为 Markdown。" = "PDF、Word、Excel、PowerPoint、または HTML ファイルを Markdown に変換します。";
 "将文件转换为 Markdown" = "ファイルを Markdown に変換";
 "提取图片中的文字" = "画像からテキストを抽出";
+"正在提取图片中的文字…" = "画像からテキストを抽出中…";
 "新建 Markdown 文档" = "新規 Markdown 書類";
 "智能整理排版" = "スマート整形";
 "智能整理排版不可用" = "スマート整形を利用できません";
