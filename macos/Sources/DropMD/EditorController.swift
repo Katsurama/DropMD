@@ -179,7 +179,6 @@ final class EditorController: ObservableObject {
     @Published var translationSourceText = ""
     var translationTargetRange: (inRich: Bool, range: NSRange)?
     @Published var documentTranslationRequest: DocumentTranslationRequest?
-    var isTranslatingDocument = false
     var imagePlaygroundDelegate: AnyObject?
     /// 点窗口别处收起图乐园时留着它，再打开回到原来的页面；插入图片或取消后清掉
     var imagePlaygroundController: NSViewController?
@@ -871,7 +870,7 @@ final class EditorController: ObservableObject {
             return
         }
         // 和单页写法相同：只编码 % # ? 空格和不成对的括号，中文保持原样
-        replaceSelection(with: "![\(alt)](\(MarkdownCodec.encodeURL(RichTextView.encodedImagePath(path))))")
+        replaceSelection(with: "![\(MarkdownCodec.escapeAlt(alt))](\(MarkdownCodec.encodeURL(RichTextView.encodedImagePath(path))))")
     }
 
     /// 插入在线图片：填写网址；说明文字取网址里的文件名
@@ -888,7 +887,7 @@ final class EditorController: ObservableObject {
             r.insertImage(path: address, alt: alt, encodePath: false)
             return
         }
-        replaceSelection(with: "![\(alt)](\(MarkdownCodec.encodeURL(address)))")
+        replaceSelection(with: "![\(MarkdownCodec.escapeAlt(alt))](\(MarkdownCodec.encodeURL(address)))")
     }
 
     func replaceSelection(with s: String) {

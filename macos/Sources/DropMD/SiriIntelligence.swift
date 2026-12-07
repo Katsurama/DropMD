@@ -256,10 +256,6 @@ enum SiriAIManager {
         guard (first == "```" || first == "```markdown" || first == "```md"), last == "```" else {
             return text
         }
-        // 写明 markdown / md 的一定是包在外面的一层：里面不带语言的代码块不影响
-        if first != "```" {
-            return lines.dropFirst().dropLast().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        }
         // 扫描内部围栏配对，防止首尾两个独立代码块被误拆
         var innerFenceTicks: Int?
         for line in lines.dropFirst().dropLast() {
@@ -272,7 +268,9 @@ enum SiriAIManager {
                     innerFenceTicks = nil
                 }
             } else if rest.isEmpty {
-                return text
+                // 外层为普通 ``` 时遇到未配对裸 ``` 立即保留原文；markdown/md 外层则按内部代码块起止配对
+                if first == "```" { return text }
+                innerFenceTicks = ticks
             } else if !rest.contains("`") {
                 innerFenceTicks = ticks
             }
@@ -837,13 +835,9 @@ enum WritingToolsGuard {
         return mergeRanges(rawRanges).map { NSValue(range: $0) }
     }
 
-    private static let sourceRegexes: [NSRegularExpression] = [
-        // 开头 YAML front matter
-        #"(?s)\A---[ \t]*\n.*?\n(?:---|\.\.\.)[ \t]*(?:\n|\z)"#,
-        // 围栏代码块
-        #"(?m)^[ \t]*(?:`{3,}|~{3,})[\s\S]*?^[ \t]*(?:`{3,}|~{3,})[ \t]*$"#,
-        // 数学公式块与行内公式
-        #"\$\$[\s\S]*?\$\$|\$[^\n$]+\$"#,
+    private static let inlineSourceRegexes: [NSRegularExpression] = [
+        // 单行公式与行内公式
+        #"\$\$[^\n]*?\$\$|\$[^\n$]+\$"#,
         // 行内代码
         #"`[^`\n]+`"#,
     ].compactMap { try? NSRegularExpression(pattern: $0) }
@@ -855,9 +849,91 @@ enum WritingToolsGuard {
         let scope = NSIntersectionRange(enclosingRange, full)
         guard scope.length > 0 else { return [] }
 
+        let scopeEnd = NSMaxRange(scope)
         var matches: [NSRange] = []
-        for regex in sourceRegexes {
-            for m in regex.matches(in: text, range: full) {
+        var pos = 0
+
+        // 开头 YAML front matter（支持 BOM 与 CRLF）
+        if let yaml = MarkdownCodec.yamlFrontMatter(in: text) {
+            let yamlEnd = yaml.range.upperBound < text.endIndex ? text.index(after: yaml.range.upperBound) : yaml.range.upperBound
+            let yamlNS = NSRange(text.startIndex..<yamlEnd, in: text)
+            let clipped = NSIntersectionRange(yamlNS, scope)
+            if clipped.length > 0 { matches.append(clipped) }
+            pos = NSMaxRange(yamlNS)
+        }
+
+        // 逐行扫描围栏代码块与多行 $$ 公式块（按同字符与长度配对）
+        var openFence: (mark: unichar, count: Int, indent: Int, start: Int)?
+        var openMathStart: Int?
+        while pos < scopeEnd {
+            var lineStart = 0, lineEnd = 0, contentsEnd = 0
+            ns.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: pos, length: 0))
+            var idx = lineStart
+            var indent = 0
+            while idx < contentsEnd {
+                let c = ns.character(at: idx)
+                if c == 0x20 { indent += 1 }
+                else if c == 0x09 { indent += 4 }
+                else { break }
+                idx += 1
+            }
+            if let fence = openFence {
+                if idx < contentsEnd && ns.character(at: idx) == fence.mark {
+                    var ticks = 0
+                    while idx + ticks < contentsEnd && ns.character(at: idx + ticks) == fence.mark { ticks += 1 }
+                    var tail = idx + ticks
+                    while tail < contentsEnd && (ns.character(at: tail) == 0x20 || ns.character(at: tail) == 0x09) { tail += 1 }
+                    if ticks >= fence.count && indent <= fence.indent + 3 && tail == contentsEnd {
+                        let clipped = NSIntersectionRange(NSRange(location: fence.start, length: contentsEnd - fence.start), scope)
+                        if clipped.length > 0 { matches.append(clipped) }
+                        openFence = nil
+                    }
+                }
+            } else if let mathStart = openMathStart {
+                if ns.range(of: "$$", options: [], range: NSRange(location: lineStart, length: contentsEnd - lineStart)).location != NSNotFound {
+                    let clipped = NSIntersectionRange(NSRange(location: mathStart, length: contentsEnd - mathStart), scope)
+                    if clipped.length > 0 { matches.append(clipped) }
+                    openMathStart = nil
+                }
+            } else if idx < contentsEnd {
+                let ch = ns.character(at: idx)
+                if ch == 0x60 || ch == 0x7E {
+                    var ticks = 0
+                    while idx + ticks < contentsEnd && ns.character(at: idx + ticks) == ch { ticks += 1 }
+                    if ticks >= 3 {
+                        let validBacktick = ch != 0x60
+                            || ns.range(of: "`", options: [], range: NSRange(location: idx + ticks, length: contentsEnd - (idx + ticks))).location == NSNotFound
+                        if validBacktick {
+                            openFence = (mark: ch, count: ticks, indent: indent, start: lineStart)
+                        }
+                    }
+                } else if ch == 0x24 && idx + 1 < contentsEnd && ns.character(at: idx + 1) == 0x24 {
+                    if ns.range(of: "$$", options: [], range: NSRange(location: idx + 2, length: contentsEnd - (idx + 2))).location == NSNotFound {
+                        openMathStart = lineStart
+                    }
+                }
+            }
+            if lineEnd <= pos { break }
+            pos = lineEnd
+        }
+        if let fence = openFence {
+            let clipped = NSIntersectionRange(NSRange(location: fence.start, length: scopeEnd - fence.start), scope)
+            if clipped.length > 0 { matches.append(clipped) }
+        }
+        if let mathStart = openMathStart, pos < ns.length,
+           ns.range(of: "$$", options: [], range: NSRange(location: pos, length: ns.length - pos)).location != NSNotFound {
+            let clipped = NSIntersectionRange(NSRange(location: mathStart, length: scopeEnd - mathStart), scope)
+            if clipped.length > 0 { matches.append(clipped) }
+        }
+
+        if matches.contains(scope) {
+            return [NSValue(range: scope)]
+        }
+
+        // 仅在 enclosingRange 所在行范围内匹配行内公式与行内代码
+        let lineScope = ns.lineRange(for: scope)
+        for regex in inlineSourceRegexes {
+            for m in regex.matches(in: text, range: lineScope) {
                 let clipped = NSIntersectionRange(m.range, scope)
                 if clipped.length > 0 { matches.append(clipped) }
             }

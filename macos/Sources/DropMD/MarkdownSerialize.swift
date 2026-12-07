@@ -59,7 +59,8 @@ extension MarkdownCodec {
                 } else if k > 0 {
                     out += new[k].separator
                 }
-                out += startsAt[k] != nil ? old.lines[lines].joined(separator: "\n") : new[k].text
+                out += startsAt[k] != nil ? old.lines[lines].joined(separator: "\n")
+                    : keepingDelimiter(new[k].text, Array(old.lines[lines]), blocks[new[k].block])
                 prevGroup = group
                 k += startsAt[k]?.count ?? 1
             } else {
@@ -83,6 +84,17 @@ extension MarkdownCodec {
         }
         if crlf * 2 > lf { out = out.replacingOccurrences(of: "\n", with: "\r\n") }
         return base.hasPrefix("\u{FEFF}") ? "\u{FEFF}" + out : out
+    }
+
+    /// 改了表格里的字：分隔行的对齐没变时照原文写法（|---| 不改成 | --- |）
+    private static func keepingDelimiter(_ text: String, _ oldLines: [String], _ block: MDBlock) -> String {
+        guard case .table = block, oldLines.count > 1 else { return text }
+        var lines = text.components(separatedBy: "\n")
+        guard lines.count > 1,
+              serialize(MarkdownCodec.parse(lines[0] + "\n" + oldLines[1])).components(separatedBy: "\n").dropFirst().first == lines[1]
+        else { return text }
+        lines[1] = oldLines[1]
+        return lines.joined(separator: "\n")
     }
 
     private static func sameKind(_ a: MDBlock, _ b: MDBlock) -> Bool {
@@ -494,7 +506,7 @@ extension MarkdownCodec {
         let escapeBrackets = keepBracketsEscaped || bracketsAreRisky(s, atStart: atStart && !inCell)   // 表格里没有待办
         // 行首的“1. ”会被当成有序列表
         var orderedMarker = -1
-        if atStart {
+        if atStart && !inCell {   // 表格格子里不会变成列表
             var d = 0
             while d < chars.count && chars[d].isNumber { d += 1 }
             if d > 0, d < chars.count, chars[d] == "." || chars[d] == ")" { orderedMarker = d }
@@ -559,7 +571,7 @@ extension MarkdownCodec {
         return out
     }
 
-    private static func escapeAlt(_ s: String, inCell: Bool) -> String {
+    static func escapeAlt(_ s: String, inCell: Bool = false) -> String {
         let out = s.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "[", with: "\\[")
             .replacingOccurrences(of: "]", with: "\\]")

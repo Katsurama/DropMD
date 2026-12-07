@@ -12,7 +12,7 @@ enum RichTrait {
         case .strike: return ((a[.strikethroughStyle] as? Int) ?? 0) != 0
         case .highlight: return a[DMKey.highlight] != nil
         case .sup: return ((a[.superscript] as? Int) ?? 0) > 0
-        case .sub: return ((a[.superscript] as? Int) ?? 0) < 0
+        case .sub: return [-1, 2].contains((a[.superscript] as? Int) ?? 0)   // 2：上下标套在一起
         case .kbd: return a[DMKey.kbd] != nil
         }
     }
@@ -32,22 +32,15 @@ enum RichTrait {
         case .strike:
             a[.strikethroughStyle] = on ? NSUnderlineStyle.single.rawValue : nil
         case .sup, .sub:
-            let base = RichStyle.baseFont(for: RichBridge.kind(of: a))
-            let bold = RichStyle.isBold(a[.font] as? NSFont)
-            let font = a[DMKey.inlineCode] != nil ? NSFont.monospacedSystemFont(ofSize: RichStyle.inlineCodeSize, weight: .regular)
-                : a[DMKey.kbd] != nil ? NSFont.monospacedSystemFont(ofSize: RichStyle.codeSize - 1, weight: .medium) : base
-            a[.superscript] = on ? (self == .sup ? 1 : -1) : nil
-            a[.font] = RichStyle.setBold(on ? RichStyle.scaled(font, 0.75) : font, bold)
+            let both = (a[.superscript] as? Int) == 2   // 上下标套在一起时，去掉一个留另一个
+            a[.superscript] = on ? (self == .sup ? 1 : -1) : both ? (self == .sup ? -1 : 1) : nil
+            RichStyle.refreshInlineLook(&a)
         case .kbd:
             a[DMKey.kbd] = on ? true : nil
-            a[.font] = on ? NSFont.monospacedSystemFont(ofSize: RichStyle.codeSize - 1, weight: .medium)
-                          : RichStyle.baseFont(for: RichBridge.kind(of: a))
-            a[.backgroundColor] = on ? RichStyle.kbdBackground : nil
+            RichStyle.refreshInlineLook(&a)
         case .highlight:
             a[DMKey.highlight] = on ? true : nil
-            if a[DMKey.inlineCode] == nil {
-                a[.backgroundColor] = on ? RichStyle.highlightBackground : nil
-            }
+            RichStyle.refreshInlineLook(&a)
         }
         return a
     }
@@ -336,8 +329,8 @@ final class RichTextView: NSTextView {
                     newValue[.font] = RichStyle.baseFont(for: kind)
                 }
             }
-            if newValue[DMKey.rule] != nil {   // 在分隔线旁输入的文字不是分隔线，否则保存时变成另一条线
-                newValue = RichStyle.typingAttributes(for: .body)
+            if newValue[DMKey.rule] != nil {   // 在分隔线旁输入的文字不是分隔线，否则保存时变成另一条线；折叠块里的还在折叠块里
+                newValue = RichStyle.typingAttributes(for: .body, inDetails: newValue[DMKey.inDetails] != nil)
             }
             if newValue[DMKey.image] != nil {   // 在图片旁输入的文字不是图片，否则保存时被吞掉
                 for k in [DMKey.image, DMKey.imageID, DMKey.imageWidth, DMKey.imageHeight, DMKey.alt, DMKey.title, DMKey.link, DMKey.linkTitle] { newValue[k] = nil }
@@ -386,13 +379,16 @@ final class RichTextView: NSTextView {
     }
 
     /// 用富文本替换一段内容（可撤销）
-    func replace(_ range: NSRange, with s: NSAttributedString, caret: Int? = nil) {
-        guard let storage = textStorage, shouldChangeText(in: range, replacementString: s.string) else { return }
+    /// 不让改（只读、HTML 块里面等）时返回 false
+    @discardableResult
+    func replace(_ range: NSRange, with s: NSAttributedString, caret: Int? = nil) -> Bool {
+        guard let storage = textStorage, shouldChangeText(in: range, replacementString: s.string) else { return false }
         storage.replaceCharacters(in: range, with: s)
         didChangeText()
         let length = (string as NSString).length
         setSelectedRange(NSRange(location: min(caret ?? range.location + s.length, length), length: 0))
         scrollRangeToVisible(selectedRange())
+        return true
     }
 
     /// 修改一段文字的属性（可撤销）
@@ -428,18 +424,9 @@ final class RichTextView: NSTextView {
         let range = selectedRange()
         func apply(_ a: [NSAttributedString.Key: Any], on: Bool) -> [NSAttributedString.Key: Any] {
             var a = a
-            if on {
-                a[DMKey.inlineCode] = true
-                a[.font] = NSFont.monospacedSystemFont(ofSize: RichStyle.inlineCodeSize, weight: .regular)
-                a[.backgroundColor] = RichStyle.codeBackground
-                if a[DMKey.link] == nil { a[.foregroundColor] = RichStyle.inlineCodeColor }
-            } else {
-                a[DMKey.inlineCode] = nil
-                let kind = RichBridge.kind(of: a)
-                a[.font] = RichStyle.baseFont(for: kind)
-                a[.backgroundColor] = nil
-                if a[DMKey.link] == nil { a[.foregroundColor] = RichStyle.textColor(for: kind) }
-            }
+            a[DMKey.inlineCode] = on ? true : nil
+            if a[DMKey.link] == nil { a[.foregroundColor] = on ? RichStyle.inlineCodeColor : RichStyle.textColor(for: RichBridge.kind(of: a)) }
+            RichStyle.refreshInlineLook(&a)
             return a
         }
         guard range.length > 0, let storage = textStorage else {
@@ -515,7 +502,8 @@ final class RichTextView: NSTextView {
         // 光标在文末的空段落（或空文档）里：只改变之后输入文字的样式
         if all.isEmpty {
             let target = map(RichBridge.kind(of: typingAttributes))
-            typingAttributes = RichStyle.typingAttributes(for: target)
+            typingAttributes = RichStyle.typingAttributes(for: target, inDetails: typingAttributes[DMKey.inDetails] != nil)
+            if case .code = target { typingAttributes[DMKey.codeBlock] = UUID().uuidString }   // 自己的编号：贴在旁边的同语言代码块不并进来
             if case .task(_, let done) = target {
                 insertText((done ? RichStyle.taskDone : RichStyle.taskTodo) + " ", replacementRange: selectedRange())
             }
@@ -540,7 +528,18 @@ final class RichTextView: NSTextView {
         var shift = 0
         var lastTarget = RichKind.body
         // 从后往前处理，前面段落的位置不受影响
-        let newCodeID = UUID().uuidString
+        // 紧挨着同语言的代码块：并进那一块，用它的编号（选中几段时每段都用同一个）
+        var newCodeID = UUID().uuidString
+        let firstAttrs = storage.attributes(at: paragraphs[0].location, effectiveRange: nil)
+        if case .code(let lang) = map(RichBridge.kind(of: firstAttrs)) {
+            let around = [paragraphs[0].location > 0 ? paragraphRange(at: paragraphs[0].location - 1).location : nil,
+                          NSMaxRange(paragraphs[paragraphs.count - 1]) < storage.length ? NSMaxRange(paragraphs[paragraphs.count - 1]) : nil]
+            for loc in around.compactMap({ $0 }) {
+                let a = storage.attributes(at: loc, effectiveRange: nil)
+                if (a[DMKey.inDetails] != nil) == (firstAttrs[DMKey.inDetails] != nil), case .code(let other) = RichBridge.kind(of: a), other == lang,
+                   let id = a[DMKey.codeBlock] as? String { newCodeID = id; break }
+            }
+        }
         let newQuoteID = UUID().uuidString
         for p in paragraphs.reversed() {
             let a = storage.attributes(at: p.location, effectiveRange: nil)
@@ -561,7 +560,8 @@ final class RichTextView: NSTextView {
                                  length: max(0, min(selection.length, length - min(selection.location + shift, length)))))
         // 文末的空待办去掉方框后变成空段落，没有文字可以带样式，之后输入的文字直接用新样式
         if selectedRange().location == length, paragraphRange(at: length).length == 0 {
-            typingAttributes = RichStyle.typingAttributes(for: lastTarget)
+            typingAttributes = RichStyle.typingAttributes(for: lastTarget, inDetails: firstAttrs[DMKey.inDetails] != nil)
+            if case .code = lastTarget { typingAttributes[DMKey.codeBlock] = newCodeID }
         }
         refreshTypingAttributes()
     }
@@ -600,6 +600,7 @@ final class RichTextView: NSTextView {
         t[.paragraphStyle] = a[.paragraphStyle]
         if a[DMKey.inDetails] != nil { t[DMKey.inDetails] = true }
         t[DMKey.quoteBlock] = a[DMKey.quoteBlock]   // 空的引用行里打字，仍属于这一段引用
+        t[DMKey.codeBlock] = a[DMKey.codeBlock]     // 空的代码行里打字，仍属于这一块
         typingAttributes = t
     }
 
@@ -613,7 +614,10 @@ final class RichTextView: NSTextView {
         // 1. 待办方框
         let ns = storage.string as NSString
         let first = ns.substring(with: NSRange(location: start, length: 1))
-        let hasBox = first == RichStyle.taskTodo || first == RichStyle.taskDone
+        // 只有待办项开头的才是方框；普通段落开头的“☐ ”是文字
+        var wasTask = false
+        if case .task = oldKind { wasTask = true }
+        let hasBox = wasTask && (first == RichStyle.taskTodo || first == RichStyle.taskDone)
         if case .task(_, let done) = target {
             let want = done ? RichStyle.taskDone : RichStyle.taskTodo
             if !hasBox {
@@ -651,13 +655,8 @@ final class RichTextView: NSTextView {
             let nextLoc = NSMaxRange(range) < storage.length ? paragraphRange(at: NSMaxRange(range)).location : nil
             let lm = layoutManager as? RichLayoutManager
             switch target {
-            case .code(let lang):
-                let diffNeighbour = [prevLoc, nextLoc].compactMap({ $0 }).contains { loc in
-                    let a = storage.attributes(at: loc, effectiveRange: nil)
-                    guard (a[DMKey.inDetails] != nil) == inDetails, case .code(let other) = RichBridge.kind(of: a) else { return false }
-                    return other != lang
-                }
-                if diffNeighbour { blockMarks[DMKey.codeBlock] = codeID }
+            case .code:
+                blockMarks[DMKey.codeBlock] = codeID   // applyKinds 已按前后同语言的代码块选好编号（并进去或自己一块）
             case .quote:
                 let calloutNeighbour = [prevLoc, nextLoc].compactMap({ $0 }).contains { loc in
                     let a = storage.attributes(at: loc, effectiveRange: nil)
@@ -672,7 +671,15 @@ final class RichTextView: NSTextView {
         let style = RichStyle.paragraphStyle(target, inDetails: inDetails && target != .summary)
         changeAttributes(in: range) { old in
             var a = old
+            // 提示框标题行改成别的样式：标题标记、原样显示的颜色和粗体都不要了（还是引用时保留标题）
+            let leavesCallout = a[DMKey.callout] != nil && target != .quote
+            let kept = target == .quote ? a[DMKey.callout] : nil
             for k in DMKey.paragraphKeys { a[k] = nil }
+            a[DMKey.callout] = kept
+            if leavesCallout {
+                a[DMKey.literal] = nil
+                if #available(macOS 15.2, *) { a[.writingToolsExclusion] = nil }
+            }
             a[.paragraphStyle] = style
             if target == .summary { a[DMKey.inDetails] = nil }
             let inline = a[DMKey.inlineCode] != nil || a[DMKey.kbd] != nil
@@ -685,7 +692,7 @@ final class RichTextView: NSTextView {
                 var bold = RichStyle.isBold(a[.font] as? NSFont)
                 if target.isHeading {
                     bold = true
-                } else if oldKind.isHeading || oldKind == .summary || target.isMonospaced || oldKind.isMonospaced {
+                } else if oldKind.isHeading || oldKind == .summary || target.isMonospaced || oldKind.isMonospaced || leavesCallout {
                     bold = false
                 }
                 let font = RichStyle.setBold(RichStyle.baseFont(for: target), bold)
@@ -701,8 +708,9 @@ final class RichTextView: NSTextView {
 
     /// 在当前段落之后插入整块内容（表格、分隔线）；当前段落为空时插在它的位置。
     /// 当前段落在折叠块里时，插入的内容也放进折叠块（插入折叠块本身除外：不支持折叠块套折叠块）
-    private func insertBlock(_ block: NSAttributedString, caretOffset: Int, keepInDetails: Bool = true) {
-        guard let storage = textStorage else { return }
+    @discardableResult
+    private func insertBlock(_ block: NSAttributedString, caretOffset: Int, keepInDetails: Bool = true) -> Bool {
+        guard let storage = textStorage else { return false }
         let ns = string as NSString
         let para = paragraphRange(at: selectedRange().location)
         let text = ns.substring(with: para)
@@ -720,8 +728,9 @@ final class RichTextView: NSTextView {
         if at >= ns.length {
             s.append(RichBridge.paragraph(NSAttributedString(), kind: .body))   // 让光标能移到块之后
         }
-        replace(NSRange(location: at, length: 0), with: s, caret: at + blockStart + caretOffset)
+        guard replace(NSRange(location: at, length: 0), with: s, caret: at + blockStart + caretOffset) else { return false }
         typingAttributes = paragraphAttributes(paragraphRange(at: selectedRange().location))
+        return true
     }
 
     func insertTable(rows: Int = 3, columns: Int = 3) {
@@ -752,7 +761,7 @@ final class RichTextView: NSTextView {
             NSAttributedString(string: String(localized: "折叠的内容"), attributes: RichStyle.attributes(for: MDRun(), kind: .body)), kind: .body))
         RichBridge.markInDetails(body)
         s.append(body)
-        insertBlock(s, caretOffset: 0, keepInDetails: false)
+        guard insertBlock(s, caretOffset: 0, keepInDetails: false) else { return }
         setSelectedRange(NSRange(location: selectedRange().location, length: (title as NSString).length))
     }
 
@@ -785,7 +794,7 @@ final class RichTextView: NSTextView {
         s.append(RichBridge.paragraph(RichBridge.runsString([MDRun(text: body)], kind: .quote, baseURL: baseURL), kind: .quote))
         // 新的一段引用：有自己的编号，不和上下隔空行的引用连成一段
         s.addAttribute(DMKey.quoteBlock, value: UUID().uuidString, range: NSRange(location: 0, length: s.length))
-        insertBlock(s, caretOffset: (type.title as NSString).length + 1)
+        guard insertBlock(s, caretOffset: (type.title as NSString).length + 1) else { return }
         setSelectedRange(NSRange(location: selectedRange().location, length: (body as NSString).length))
     }
 
@@ -797,9 +806,16 @@ final class RichTextView: NSTextView {
 
     /// 行内公式：$公式$，显示为公式
     func insertInlineMath(_ formula: String) {
+        guard !inTextOnlyParagraph else { NSSound.beep(); return }
         var a = typingAttributes
         a[DMKey.literal] = nil
         replace(selectedRange(), with: RichBridge.mathString("$\(formula)$", display: false, attributes: a))
+    }
+
+    /// 光标在代码块、原样内容（YAML、HTML）、折叠块标题里：那里只存文字，插入的图片、公式保存时会丢
+    private var inTextOnlyParagraph: Bool {
+        let dest = paragraphAttributes(paragraphRange(at: selectedRange().location))
+        return RichBridge.kind(of: dest).isMonospaced || dest[DMKey.summary] != nil
     }
 
     /// 双击公式时修改：参数是原文（$…$ 或 $$…$$），返回新的原文；取消时返回 nil
@@ -833,14 +849,15 @@ final class RichTextView: NSTextView {
         ref.literal = true
         let caret = selectedRange()
         let refString = RichBridge.runsString([ref], kind: .body, baseURL: baseURL)
-        replace(caret, with: fitted(refString, to: paragraphAttributes(paragraphRange(at: caret.location))))
+        guard replace(caret, with: fitted(refString, to: paragraphAttributes(paragraphRange(at: caret.location)))) else { return }
         let afterRef = selectedRange().location
         let s = NSMutableAttributedString()
         // 文末表格、折叠块后面那个空的占位段落：说明直接写在这一段，否则保存时多出一个空段（&nbsp;）
         let last = paragraphRange(at: max(storage.length - 1, 0)), lastAttrs = paragraphAttributes(last)
         var at = NSRange(location: storage.length, length: 0)
         if last.length == 1, last.location > 0, string.hasSuffix("\n"), RichBridge.kind(of: lastAttrs) == .body,
-           lastAttrs[DMKey.inDetails] == nil, RichBridge.tableBlock(of: lastAttrs) == nil {
+           lastAttrs[DMKey.inDetails] == nil, RichBridge.tableBlock(of: lastAttrs) == nil,
+           lastAttrs[DMKey.htmlRaw] == nil, lastAttrs[DMKey.htmlHidden] == nil, lastAttrs[DMKey.keepEmpty] == nil {   // <br>、</div> 这类不能覆盖
             at = last
         } else if storage.length > 0 && !string.hasSuffix("\n") {
             s.append(NSAttributedString(string: "\n", attributes: RichStyle.attributes(for: MDRun(), kind: .body)))
@@ -852,6 +869,7 @@ final class RichTextView: NSTextView {
 
     /// encodePath：本机路径要编码 % # ?；网址原样保留（? 后面是参数）
     func insertImage(path: String, alt: String, encodePath: Bool = true) {
+        guard !inTextOnlyParagraph else { NSSound.beep(); return }
         let sel = selectedRange()
         let para = paragraphRange(at: sel.location)
         let dest = paragraphAttributes(para)
@@ -873,7 +891,17 @@ final class RichTextView: NSTextView {
 
     /// 放进一段里的内容：去掉它自己的段落格式，换成这一段的（列表、表格、折叠块、缩进），否则这一段会被拆开。
     /// 放进表格单元格时换行改成空格，一个格子不会拆成几个
-    static let paragraphLevelKeys = DMKey.paragraphKeys + [.paragraphStyle, DMKey.inDetails, DMKey.codeGap]
+    /// 提示框标题（[!NOTE]）只在标题行那几个字上，贴进或插到标题行的文字不带它，否则保存时被当成标题的一部分丢掉
+    static let paragraphLevelKeys = DMKey.paragraphKeys.filter { $0 != DMKey.callout } + [.paragraphStyle, DMKey.inDetails, DMKey.codeGap]
+
+    /// 在 index 那个字后面断开段落用的换行：带那一段的段落样式，不带图片、公式、链接、行内 HTML 这类标记
+    func newlineAttributes(at index: Int) -> [NSAttributedString.Key: Any] {
+        guard let storage = textStorage, index >= 0, index < storage.length else { return RichStyle.typingAttributes(for: .body) }
+        let a = storage.attributes(at: index, effectiveRange: nil)
+        var out = RichStyle.typingAttributes(for: RichBridge.kind(of: a), inDetails: a[DMKey.inDetails] != nil)
+        for k in Self.paragraphLevelKeys { out[k] = a[k] }
+        return out
+    }
 
     func fitted(_ s: NSAttributedString, to dest: [NSAttributedString.Key: Any]) -> NSAttributedString {
         let out = NSMutableAttributedString(attributedString: s)
@@ -1084,9 +1112,9 @@ final class RichTextView: NSTextView {
         for g in release { removeWithUndo([DMKey.htmlInline, DMKey.htmlInlineID], g) }
         for r in ranges {
             let p = ns.paragraphRange(for: NSRange(location: r.location, length: min(r.length + 1, ns.length - r.location)))
-            storage.enumerateAttribute(DMKey.keepEmpty, in: p) { v, sub, _ in
-                if v != nil { removeWithUndo([DMKey.keepEmpty], sub) }
-            }
+            var keep: [NSRange] = []   // 先记下再改：边遍历边改属性不安全
+            storage.enumerateAttribute(DMKey.keepEmpty, in: p) { v, sub, _ in if v != nil { keep.append(sub) } }
+            for sub in keep { removeWithUndo([DMKey.keepEmpty], sub) }
         }
         return false
     }
@@ -1099,8 +1127,17 @@ final class RichTextView: NSTextView {
             storage.enumerateAttribute(key, in: range) { v, sub, _ in if let v { saved.append((key, v, sub)) } }
             storage.removeAttribute(key, range: range)
         }
-        undoManager?.registerUndo(withTarget: storage) { s in
-            for (key, v, sub) in saved where NSMaxRange(sub) <= s.length { s.addAttribute(key, value: v, range: sub) }
+        registerAttributeUndo(saved, restore: true)
+    }
+
+    /// 撤销时加回去、重做时再去掉（每一步都登记反方向的一步，重做才不会留着旧属性）
+    private func registerAttributeUndo(_ saved: [(NSAttributedString.Key, Any, NSRange)], restore: Bool) {
+        guard let storage = textStorage else { return }
+        undoManager?.registerUndo(withTarget: storage) { [weak self] s in
+            for (key, v, sub) in saved where NSMaxRange(sub) <= s.length {
+                if restore { s.addAttribute(key, value: v, range: sub) } else { s.removeAttribute(key, range: sub) }
+            }
+            self?.registerAttributeUndo(saved, restore: !restore)
         }
     }
 
@@ -1148,6 +1185,7 @@ final class RichTextView: NSTextView {
                 var block = p
                 if storage.attribute(DMKey.htmlBlockID, at: p.location, longestEffectiveRange: &block,
                                      in: NSRange(location: 0, length: storage.length)) == nil { block = p }
+                block = ns.paragraphRange(for: block)   // 最后一段的换行可能不带编号（贴在别的段落前），也算这一块
                 let whole = range.location <= block.location && NSMaxRange(range) >= NSMaxRange(block)
                 if !whole, NSIntersectionRange(range, content).length > 0 { return true }
                 continue
@@ -1155,6 +1193,19 @@ final class RichTextView: NSTextView {
             // 只删一个看不见的外框标签（在它下一行开头按退格）：看不出删了什么，保存后另一半标签落单
             if storage.attribute(DMKey.htmlHidden, at: p.location, effectiveRange: nil) != nil,
                range.length > 0, NSEqualRanges(NSUnionRange(range, p), p) { return true }
+            // 一个 HTML 块可能占好几段：按整块看，只删其中一段、在两段之间插入都不行（保存时写回整块原文）
+            var block = p
+            if storage.attribute(DMKey.htmlHidden, at: p.location, effectiveRange: nil) == nil,
+               storage.attribute(DMKey.htmlBlockID, at: p.location, longestEffectiveRange: &block,
+                                 in: NSRange(location: 0, length: storage.length)) != nil,
+               ns.paragraphRange(for: block).length > p.length {
+                block = ns.paragraphRange(for: block)   // 最后一段的换行可能不带编号（贴在别的段落前），也算这一块
+                loc = max(loc, NSMaxRange(block))
+                let blockNewline = ns.character(at: NSMaxRange(block) - 1) == 0x0A
+                let blockContent = NSRange(location: block.location, length: block.length - (blockNewline ? 1 : 0))
+                if htmlBlockHit(ns, block: block, content: blockContent, hasNewline: blockNewline, range, replacement) { return true }
+                continue
+            }
             if htmlBlockHit(ns, block: p, content: content, hasNewline: hasNewline, range, replacement) { return true }
         }
         return false
@@ -1259,6 +1310,8 @@ final class RichTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // 焦点在双页左边时点右边（待办方框、公式）：先载入左边刚改的字，再按点到的位置改
+        if window?.firstResponder !== self { onFocus?() }
         if event.clickCount == 2, let r = mathRange(at: convert(event.locationInWindow, from: nil)) {
             setSelectedRange(r)
             editMath(at: r)

@@ -143,7 +143,7 @@ extension RichTextView {
     private static let keptKeys: Set<NSAttributedString.Key> = [
         .font, .underlineStyle, .strikethroughStyle, .obliqueness, .link, .attachment, .superscript,
         DMKey.inlineCode, DMKey.kbd, DMKey.highlight, DMKey.literal, DMKey.link, DMKey.title, DMKey.linkTitle,
-        DMKey.imageID, DMKey.imageWidth, DMKey.imageHeight, DMKey.softBreak, DMKey.image, DMKey.alt, DMKey.callout, DMKey.math,
+        DMKey.imageID, DMKey.imageWidth, DMKey.imageHeight, DMKey.softBreak, DMKey.image, DMKey.alt, DMKey.math,
         DMKey.htmlInline, DMKey.htmlInlineID, DMKey.underline,
     ]
 
@@ -287,10 +287,16 @@ extension RichTextView {
             replace(selectedRange(), with: codeText(text, to: dest))
             return true
         }
-        // 贴进来的以看不见的外框标签开头、又贴在一段中间：先断开这一段，否则前半段的字并进标签那一段，看不见、保存时标签也丢了
-        if pasted.length > 0, pasted.attribute(DMKey.htmlHidden, at: 0, effectiveRange: nil) != nil,
-           selectedRange().location > paragraphRange(at: selectedRange().location).location {
-            pasted.insert(NSAttributedString(string: "\n", attributes: dest), at: 0)
+        // 贴进来的以 HTML 块（或看不见的外框标签）开头、又贴在一段中间：先断开这一段，否则前半段的字并进那一段，保存时写回 HTML 原文、字丢了
+        func isHTML(_ i: Int) -> Bool { pasted.attribute(DMKey.htmlHidden, at: i, effectiveRange: nil) != nil || pasted.attribute(DMKey.htmlRaw, at: i, effectiveRange: nil) != nil }
+        if pasted.length > 0, isHTML(0), selectedRange().location > paragraphRange(at: selectedRange().location).location {
+            pasted.insert(NSAttributedString(string: "\n", attributes: newlineAttributes(at: selectedRange().location - 1)), at: 0)
+        }
+        // 以 HTML 块结尾（没有换行）、后面还有字：补上换行，后面的字留在自己那一段
+        let tail = NSMaxRange(selectedRange())
+        if pasted.length > 0, !pasted.string.hasSuffix("\n"), isHTML(pasted.length - 1),
+           tail < NSMaxRange(paragraphRange(at: tail)), (string as NSString).character(at: tail) != 0x0A {
+            pasted.append(NSAttributedString(string: "\n", attributes: pasted.attributes(at: pasted.length - 1, effectiveRange: nil)))
         }
         if dest[DMKey.inDetails] != nil {
             // 多段贴进折叠块：没有折叠块标记的段落补上，否则保存时折叠块在这里提前结束
@@ -416,6 +422,43 @@ extension RichTextView {
         }
         guard out.length > 0 else { return out }
         let destKind = RichBridge.kind(of: dest)
+        // 代码块、原样内容、折叠块标题只存文字：图片换成说明文字，公式换成原文；表格一格只有一行：整行公式改成行内公式
+        let textOnly = destKind.isMonospaced || dest[DMKey.summary] != nil
+        let inTable = RichBridge.tableBlock(of: dest) != nil
+        var objects: [NSRange] = []
+        out.enumerateAttributes(in: NSRange(location: 0, length: out.length)) { a, r, _ in
+            guard a[.attachment] != nil || a[DMKey.image] != nil else { return }
+            // 找不到的图片显示成占位文字，可能分成好几段：同一张图合成一段，说明文字只写一次
+            if let last = objects.last, NSMaxRange(last) == r.location, a[.attachment] == nil, a[DMKey.imageID] != nil,
+               (out.attribute(DMKey.imageID, at: last.location, effectiveRange: nil) as? String) == (a[DMKey.imageID] as? String) {
+                objects[objects.count - 1] = NSUnionRange(last, r)
+            } else { objects.append(r) }
+        }
+        for r in objects.reversed() {
+            var a = out.attributes(at: r.location, effectiveRange: nil)
+            let math = a[DMKey.math] as? String, rule = a[DMKey.rule] != nil
+            for k in [.attachment, DMKey.math, DMKey.image, DMKey.imageID, DMKey.imageWidth, DMKey.imageHeight, DMKey.alt, DMKey.rule] { a[k] = nil }
+            if textOnly {   // 只存文字的地方也不带链接
+                for k in [.link, DMKey.link, DMKey.title, DMKey.linkTitle, .underlineStyle, .underlineColor] { a[k] = nil }
+            }
+            if rule, textOnly || inTable {
+                out.deleteCharacters(in: r)   // 分隔线放不进一行
+            } else if let math, textOnly {
+                out.replaceCharacters(in: r, with: NSAttributedString(string: dest[DMKey.summary] != nil ? math.replacingOccurrences(of: "\n", with: " ") : math, attributes: a))
+            } else if let math, inTable, RichBridge.isMathBlock(math) {
+                // 去掉首尾的 $$ 或 \[ \]（不能按字符去 $，否则公式末尾的 \$ 也被去掉）
+                var inner = math.trimmingCharacters(in: .whitespacesAndNewlines)
+                for (open, close) in [("$$", "$$"), ("\\[", "\\]")] where inner.hasPrefix(open) && inner.hasSuffix(close) && inner.count >= open.count + close.count {
+                    inner = String(inner.dropFirst(open.count).dropLast(close.count)); break
+                }
+                inner = inner.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines).joined(separator: " ")
+                if inner.isEmpty { out.deleteCharacters(in: r) }
+                else { out.replaceCharacters(in: r, with: RichBridge.mathString("$\(inner)$", display: false, attributes: a)) }
+            } else if math == nil, textOnly {
+                out.replaceCharacters(in: r, with: NSAttributedString(string: out.attribute(DMKey.alt, at: r.location, effectiveRange: nil) as? String ?? "", attributes: a))
+            }
+        }
+        guard out.length > 0 else { return out }
         let destImplicitBold = destKind.isHeading || destKind == .summary || RichBridge.tableBlock(of: dest)?.startingRow == 0
         let kern = RichStyle.kern(for: destKind)
         var runs: [(NSRange, [NSAttributedString.Key: Any])] = []

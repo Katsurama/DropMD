@@ -231,7 +231,7 @@ enum MarkdownCodec {
             }
             // 表头和分隔行列数相同才是表格（否则是 --- 二级标题）
             if line.contains("|"), i + 1 < lines.count, isTableDelimiter(lines[i + 1]),
-               splitRow(line).count == splitRow(lines[i + 1]).count {
+               splitRow(line).count == splitRow(lines[i + 1]).count, splitRow(line).count > 1 || lines[i + 1].contains("|") {
                 indents = []
                 var rows = [splitRow(line)]
                 let align = splitRow(lines[i + 1]).map { cell -> String in
@@ -406,7 +406,7 @@ enum MarkdownCodec {
 
             // 多行脚注（[^1]: 后面有缩进的续行或续段）：原样保存
             // 列表后空一行顶格写的脚注不属于列表
-            if indents.isEmpty || leadingWidth(line) == 0, groups(footnotePattern, line) != nil {
+            if indents.isEmpty || leadingWidth(line) <= 3, groups(footnotePattern, line) != nil {
                 var j = i + 1, end = i + 1, multi = false
                 while j < lines.count {
                     if isBlank(lines[j]) {
@@ -442,6 +442,7 @@ enum MarkdownCodec {
             func startsTable(_ k: Int) -> Bool {
                 lines[k].contains("|") && k + 1 < lines.count && isTableDelimiter(lines[k + 1])
                     && splitRow(lines[k]).count == splitRow(lines[k + 1]).count
+                    && (splitRow(lines[k]).count > 1 || lines[k + 1].contains("|"))   // 只有转义的 \| 时是二级标题
             }
             while i < lines.count && !isBlank(lines[i]) && !startsBlock(lines[i]) && groups(setextPattern, lines[i]) == nil && !startsTable(i) {
                 parts.append(lines[i])
@@ -461,8 +462,8 @@ enum MarkdownCodec {
             for (k, part) in parts.enumerated() {
                 var t = part.trimmingCharacters(in: .whitespaces)
                 if k == parts.count - 1 { text += t; break }
-                // 行尾单数个反斜杠才是换行；双数个是转义后的普通反斜杠（如 C:\\）。反斜杠后面还有空格时它是普通字符
-                if !part.hasSuffix(" "), t.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 {
+                // 行尾单数个反斜杠才是换行；双数个是转义后的普通反斜杠（如 C:\\）。反斜杠后面还有空格、Tab 时它是普通字符
+                if part.last == "\\", t.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 {
                     t.removeLast()
                     text += t + slashBreak
                 } else {

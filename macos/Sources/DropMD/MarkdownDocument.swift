@@ -80,13 +80,44 @@ struct MarkdownDocument: FileDocument {
         return valid > 0 && valid >= invalid * 4
     }
 
-    /// 没有 BOM 的 UTF-16：英文和符号的另一半字节是 0，而且 0 只出现在单数位（小端）或双数位（大端）
+    /// 没有 BOM 的 UTF-16：允许“一”(U+4E00) / “　”(U+3000) 等字符在对侧产生少量 0 字节，排除 NUL 码元与控制字符
     private static func utf16WithoutBOM(_ data: Data) -> String.Encoding? {
         guard data.count >= 2, data.count % 2 == 0 else { return nil }
-        let zeros = data.enumerated().filter { $0.element == 0 }.map { $0.offset % 2 }
-        guard zeros.count * 8 >= data.count else { return nil }
-        if zeros.allSatisfy({ $0 == 1 }) { return .utf16LittleEndian }
-        if zeros.allSatisfy({ $0 == 0 }) { return .utf16BigEndian }
+        let bytes = [UInt8](data)
+        var oddZeros = 0, evenZeros = 0
+        var leValid = true, beValid = true
+        var leWhitespace = 0, beWhitespace = 0
+        func isTextByte(_ b: UInt8) -> Bool {
+            b == 9 || b == 10 || b == 13 || (0x20...0x7E).contains(b) || b >= 0xA0
+        }
+        func isWhitespaceByte(_ b: UInt8) -> Bool {
+            b == 9 || b == 10 || b == 13 || b == 0x20
+        }
+        for i in stride(from: 0, to: bytes.count, by: 2) {
+            let b0 = bytes[i], b1 = bytes[i + 1]
+            if b0 == 0 && b1 == 0 { return nil }
+            if b1 == 0 {
+                oddZeros += 1
+                if !isTextByte(b0) { leValid = false }
+                if isWhitespaceByte(b0) { leWhitespace += 1 }
+            } else if b0 == 0 {
+                evenZeros += 1
+                if !isTextByte(b1) { beValid = false }
+                if isWhitespaceByte(b1) { beWhitespace += 1 }
+            }
+        }
+        let totalZeros = oddZeros + evenZeros
+        guard totalZeros * 8 >= data.count else { return nil }
+        let leWins = leValid && (
+            (leWhitespace > 0 && beWhitespace == 0) ||
+            (leWhitespace >= beWhitespace && oddZeros >= max(1, evenZeros * 2))
+        )
+        let beWins = beValid && (
+            (beWhitespace > 0 && leWhitespace == 0) ||
+            (beWhitespace >= leWhitespace && evenZeros >= max(1, oddZeros * 2))
+        )
+        if leWins && !beWins { return .utf16LittleEndian }
+        if beWins && !leWins { return .utf16BigEndian }
         return nil
     }
 

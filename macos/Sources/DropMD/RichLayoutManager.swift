@@ -703,19 +703,24 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         }
     }
 
-    /// 引用段落属于哪种提示框：向前找到这个引用块的第一段，看它是不是提示框标题行
+    /// 引用段落属于哪种提示框
     func callout(at location: Int, in storage: NSTextStorage) -> MDCallout? {
+        guard let header = Self.calloutHeader(at: location, in: storage) else { return nil }
+        return (storage.attribute(DMKey.callout, at: header.location, effectiveRange: nil) as? String).flatMap { MDCallout(header: $0) }
+    }
+
+    /// 引用段落所在提示框的标题行（[!NOTE] 那一段）：向前找到这个引用块的第一段；不是引用或不在提示框里时为 nil
+    static func calloutHeader(at location: Int, in storage: NSTextStorage) -> NSRange? {
         let ns = storage.string as NSString
         var para = ns.paragraphRange(for: NSRange(location: location, length: 0))
+        guard RichBridge.kind(of: storage.attributes(at: para.location, effectiveRange: nil)) == .quote else { return nil }
         while true {
-            if let header = storage.attribute(DMKey.callout, at: para.location, effectiveRange: nil) as? String {
-                return MDCallout(header: header)
-            }
+            if storage.attribute(DMKey.callout, at: para.location, effectiveRange: nil) != nil { return para }
             guard para.location > 0 else { return nil }
             let prev = ns.paragraphRange(for: NSRange(location: para.location - 1, length: 0))
             let a = storage.attributes(at: prev.location, effectiveRange: nil)
             guard RichBridge.kind(of: a) == .quote,
-                  Self.sameQuote(a, storage.attributes(at: para.location, effectiveRange: nil)) else { return nil }
+                  sameQuote(a, storage.attributes(at: para.location, effectiveRange: nil)) else { return nil }
             para = prev
         }
     }

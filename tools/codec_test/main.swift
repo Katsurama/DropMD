@@ -302,8 +302,28 @@ check("转义反引号后的行内代码里换行", "\\` `foo\\\nbar`\n")
 // 表格行开头是图片、公式、数字加点时仍是表格的一行
 check("表格行以图片开头", "Icon | Name\n--- | ---\n<img src=\"a.png\"> | Logo\n", "| Icon | Name |\n| --- | --- |\n| <img src=\"a.png\"> | Logo |\n")
 check("表格行以公式开头", "F | M\n--- | ---\n$$E=mc^2$$ | Energy\n", "| F | M |\n| --- | --- |\n| $$E=mc^2$$ | Energy |\n")
-check("表格行以数字加点开头", "Step | Action\n--- | ---\n2. Beta | Do B\n", "| Step | Action |\n| --- | --- |\n| 2\\. Beta | Do B |\n")
+check("表格行以数字加点开头", "Step | Action\n--- | ---\n2. Beta | Do B\n", "| Step | Action |\n| --- | --- |\n| 2. Beta | Do B |\n")
 // 列表后面的多段脚注
 check("列表后的多段脚注", "- 项\n\n[^1]: 第一段\n\n    第二段\n")
+// 链接文字里的行内代码带 ]
+check("链接文字里代码带方括号", "[用 `]` 这里](https://example.com)\n")
+// 表格格子里像编号的文字不转义（格子里不会变成列表）
+check("表格格子里的版本号", "| 名称 | 版本 |\n| --- | --- |\n| a | 0.1.8 |\n| b | 1. 第一 |\n")
+// 反斜杠后面跟 Tab、全角空格：不是强制换行，反斜杠不丢
+check("反斜杠后跟 Tab", "C:\\\t\n下一行\n", "C:\\\\\n下一行\n")
+check("反斜杠后跟全角空格", "C:\\\u{3000}\n下一行\n", "C:\\\\\n下一行\n")
+// 只有转义的竖线：--- 是二级标题，不是一列的表格
+check("只有转义竖线的二级标题", "甲 \\| 乙\n---\n", "## 甲 | 乙\n")
+// 链接文字解析后是空的：原样保留，网址不丢
+check("空粗体做链接文字", "看 [<b></b>](https://example.com) 这里\n")
+// 列表后的多段脚注，脚注前缩进 1 格
+check("列表后缩进一格的多段脚注", "- 项\n\n [^1]: 第一段\n\n    第二段\n")
+// 改表格格子里的字：分隔行照原文写法，对齐改了才按标准写
+checkKeep("改表格的字保留分隔行写法", "|a|b|\n|---|:-:|\n|1|2|\n", "| a | b |\n|---|:-:|\n| 9 | 2 |\n") {
+    if case .table(var grid, let align) = $0[0] { grid[1][0] = [MDRun(text: "9")]; $0[0] = .table(grid, align: align) }
+}
+checkKeep("改表格对齐时分隔行按标准写", "|a|b|\n|---|---|\n|1|2|\n", "| a | b |\n| --- | --: |\n| 1 | 2 |\n") {
+    if case .table(let grid, _) = $0[0] { $0[0] = .table(grid, align: ["---", "--:"]) }
+}
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

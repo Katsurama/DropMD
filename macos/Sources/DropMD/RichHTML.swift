@@ -154,13 +154,21 @@ enum RichHTML {
 
     // MARK: - 行内 HTML 片段识别
 
+    /// 转为 Markdown 双引号标题，转义反斜杠与双引号
+    private static func quotedTitle(_ raw: String) -> String {
+        let escaped = raw
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\""
+    }
+
     /// 匹配单个 `<a ...>` 开标签并返回 `(href, title)`
     static func parseAnchorOpenTag(_ tag: String) -> (href: String, title: String?)? {
         let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let m = firstMatch(openAnchorRegex, in: trimmed), m.range.length == trimmed.utf16.count else { return nil }
         let attrs = parseAttributes(trimmed)
         guard let href = attrs["href"], !href.isEmpty else { return nil }
-        let title = attrs["title"].map { "\"\($0)\"" }
+        let title = attrs["title"].map(quotedTitle)
         return (href, title)
     }
 
@@ -175,8 +183,8 @@ enum RichHTML {
         guard let m = firstMatch(imgTagRegex, in: trimmed), m.range.length == trimmed.utf16.count else { return nil }
         let attrs = parseAttributes(trimmed)
         guard let src = attrs["src"], !src.isEmpty else { return nil }
-        let alt = decodeEntities(attrs["alt"] ?? "")
-        let title = attrs["title"].map { "\"\(decodeEntities($0))\"" }
+        let alt = attrs["alt"] ?? ""
+        let title = attrs["title"].map(quotedTitle)
         return RichBridge.imageString(
             path: src,
             alt: alt,

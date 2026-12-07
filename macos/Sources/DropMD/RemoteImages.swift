@@ -46,7 +46,8 @@ enum RemoteImages {
 
     static func url(for path: String) -> URL? {
         guard let url = URL(string: path.hasPrefix("//") ? "https:" + path : path),
-              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else { return nil }
         return url
     }
 

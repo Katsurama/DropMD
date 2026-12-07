@@ -626,6 +626,12 @@ MainActor.assumeIsolated {
         board.releaseGlobally()
         check("粘贴富文本", md(tv), "见[链接](https://example.com)。\n\n- 列表一\n  - 子项\n\n1. 第一步\n\n1\t张三\n")
     }
+    // 普通段落开头恰好是“☐ ”：改样式时是文字，不当方框删掉
+    do {
+        let tv = makeView("☐ x 不是待办\n")
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length - 1, length: 0)); tv.setKind(.heading(1))
+        check("开头是 ☐ 的正文改成标题", md(tv), "# ☐ x 不是待办\n")
+    }
     // 复制代码块、引用块贴在原块紧下面：是另一块，不和原块并成一块
     for (label, src, want) in [
         ("代码块", "```\ncode\n```\n\nend\n", "```\ncode\n```\n\n```\ncode\n```\n\nend\n"),
@@ -672,7 +678,7 @@ MainActor.assumeIsolated {
         check("对不上的文字不标斜体", paste(rtf: "正文\n", html: "<p><i>别的</i></p>"), "正文\n")
         check("粘贴网页：几个标题都以 ☐ 开头",
               paste(rtf: "☐ 一号标题\n☐ 二号标题\n☐ 三号标题\n", html: "<h1>☐ 一号标题</h1><h2>☐ 二号标题</h2><h3>☐ 三号标题</h3>"),
-              "# 一号标题\n\n## 二号标题\n\n### 三号标题\n")
+              "# ☐ 一号标题\n\n## ☐ 二号标题\n\n### ☐ 三号标题\n")   // 标题文字本身的 ☐ 照原文保留
     }
     // 复制粘贴公式（用单独的剪贴板，不影响系统剪贴板）
     do {
@@ -733,11 +739,30 @@ MainActor.assumeIsolated {
         fe.show(); fe.query = "apple"; fe.close()
         e.setSelectedRange(NSRange(location: 0, length: 5)); fe.useSelection()
         check("查找：关掉后同一个词 ⌘E", "\(fe.count)", "2")
-        // 只清自己画的高亮：别处的临时底色（如输入法正在输入的字）不动
-        let other = NSRange(location: 6, length: 3)
-        e.layoutManager!.addTemporaryAttribute(.backgroundColor, value: NSColor.red, forCharacterRange: other)
+        // 输入法正在输入的字（也用临时底色）不清
+        fe.show(); fe.query = "apple"
+        e.setSelectedRange(NSRange(location: 5, length: 0))
+        e.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let marked = e.markedRange()
+        e.layoutManager!.addTemporaryAttribute(.backgroundColor, value: NSColor.red, forCharacterRange: marked)
         fe.close()
-        check("查找：关闭时不清别处的底色", "\(e.layoutManager!.temporaryAttribute(.backgroundColor, atCharacterIndex: 6, effectiveRange: nil) != nil)", "true")
+        check("查找：关闭时不清输入法正在输入的底色", "\(e.layoutManager!.temporaryAttribute(.backgroundColor, atCharacterIndex: marked.location, effectiveRange: nil) != nil)", "true")
+        e.unmarkText()
+        // 光标在两处之间：下一个是光标后面那处，上一个是光标前面那处，不跳过
+        let cats = makeView("cat dog cat bird cat\n"); let fc = FindModel(); fc.target = { cats }
+        fc.show(); fc.query = "cat"
+        cats.setSelectedRange(NSRange(location: 5, length: 0)); fc.next()
+        check("查找：光标在 dog 里按下一个到第二处", "\(cats.selectedRange())", "\(NSRange(location: 8, length: 3))")
+        cats.setSelectedRange(NSRange(location: 14, length: 0)); fc.previous()
+        check("查找：光标在 bird 里按上一个到第二处", "\(cats.selectedRange())", "\(NSRange(location: 8, length: 3))")
+        fc.previous()
+        check("查找：选中第二处再按上一个到第一处", "\(cats.selectedRange())", "\(NSRange(location: 0, length: 3))")
+        // 改字后高亮跟着字挪了：关掉后也全部清掉
+        let shift = makeView("12345 foo\n"); let fs = FindModel(); fs.target = { shift }
+        fs.show(); fs.query = "foo"
+        shift.setSelectedRange(NSRange(location: 0, length: 7)); shift.deleteBackward(nil)
+        fs.close()
+        check("查找：删字后关闭不留黄底", "\(shift.layoutManager!.temporaryAttribute(.backgroundColor, atCharacterIndex: 0, effectiveRange: nil) == nil)", "true")
     }
     // 引用里夹着不带 > 的续行：双页带行号打开不崩溃，每块都对上一行
     do {
@@ -3249,6 +3274,154 @@ do {
         pv.setSelectedRange(NSRange(location: 0, length: 5))
         pv.setLink("https://e.com")
         check("E-B3 贴进的下划线加链接后保留", md(pv), "[<u>hello</u>](https://e.com)\n")
+    }
+    // 提示框、链接、格式开关、插入：审查找到的问题
+    do {
+        // 提示框下面的普通段落不算提示框，右键菜单不出现“转换为引用”
+        let after = makeView("> [!NOTE]\n> body\n\nNormal paragraph\n"), alm = after.layoutManager as! RichLayoutManager
+        let normal = (after.string as NSString).range(of: "Normal").location
+        check("提示框下面的正文不算提示框", "\(alm.callout(at: normal, in: after.textStorage!) == nil)", "true")
+        check("提示框里的内容行算提示框", "\(alm.callout(at: (after.string as NSString).range(of: "body").location, in: after.textStorage!) == .note)", "true")
+        // 提示框标题行改成正文：不再保存成 [!NOTE]
+        let head = makeView("> [!NOTE]\n> body\n"); head.setSelectedRange(NSRange(location: 0, length: 0)); head.deleteBackward(nil)
+        check("提示框标题行退格后不写 [!NOTE]", "\(md(head).contains("[!NOTE]"))", "false")
+        let h1 = makeView("> [!NOTE]\n> body\n"); h1.setSelectedRange(NSRange(location: 0, length: 0)); h1.setKind(.heading(1))
+        check("提示框标题行改成标题不写 [!NOTE]", "\(md(h1).contains("[!NOTE]"))", "false")
+        // 文末提示框后面的空行打字：就在那一行，不多出空行
+        let tail = makeView("> [!NOTE]\n"); tail.setSelectedRange(NSRange(location: tail.textStorage!.length, length: 0)); type(tail, "a")
+        check("文末提示框后的空行打字", tail.string, "\(MDCallout.note.title)\na")
+        // file:// 链接里的 %25 只还原一次
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dropmd-link-\(ProcessInfo.processInfo.processIdentifier)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("100%20test.md"); try? "x".write(to: file, atomically: true, encoding: .utf8)
+        if case .markdown = LinkTarget.resolve(dir.absoluteString + "/100%2520test.md", baseURL: nil) { check("file 链接含 %25", "ok", "ok") }
+        else { check("file 链接含 %25", "\(LinkTarget.resolve(dir.absoluteString + "/100%2520test.md", baseURL: nil)) \(FileManager.default.fileExists(atPath: file.path))", "ok") }
+        try? FileManager.default.removeItem(at: dir)
+        // 上下标套在一起：面板显示下标开着；去掉上标留下标
+        let both = makeView("<sup><sub>x</sub></sup>\n"), ba = both.textStorage!.attributes(at: 0, effectiveRange: nil)
+        check("上下标套用：下标算开着", "\(RichTrait.sub.isOn(ba))", "true")
+        check("上下标套用：去掉上标留下标", "\((RichTrait.sup.apply(ba, on: false)[.superscript] as? Int) ?? 0)", "-1")
+        // 高亮的文字设成按键再去掉按键：黄底还在；高亮的代码去掉代码：黄底回来
+        let kb = makeView("==key==\n"); kb.setSelectedRange(NSRange(location: 0, length: 3))
+        kb.toggle(.kbd); kb.toggle(.kbd)
+        check("高亮文字切换按键后黄底还在", "\(kb.textStorage!.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor == RichStyle.highlightBackground)", "true")
+        let bk = makeView("**key**\n"); bk.setSelectedRange(NSRange(location: 0, length: 3)); bk.toggle(.kbd)
+        check("粗体设成按键粗体留着", md(bk), "<kbd>**key**</kbd>\n")
+        // 只读时插入折叠块、提示框：不崩溃
+        let ro = makeView(""); ro.isEditable = false; ro.insertDetails(); ro.insertCallout(.note)
+        check("只读时插入折叠块不崩溃", ro.string, "")
+        // 文末是 <br>、</div>：脚注说明不覆盖它，也不丢
+        let br = makeView("hello\n\n<br>\n"); br.setSelectedRange(NSRange(location: 5, length: 0)); br.insertFootnote(label: "1", note: "note")
+        check("文末 <br> 后插脚注", "\(md(br).contains("<br>") && md(br).contains("[^1]: note"))", "true")
+        let div = makeView("<div align=\"center\">\n\nhello\n\n</div>\n"); div.setSelectedRange(NSRange(location: (div.string as NSString).range(of: "hello").location + 5, length: 0))
+        div.insertFootnote(label: "1", note: "note")
+        check("文末 </div> 后插脚注", "\(md(div).contains("[^1]: note"))", "true")
+    }
+    // HTML 块、折叠块、公式、撤销重做：审查找到的问题
+    do {
+        let board = NSPasteboard(name: NSPasteboard.Name("DropMDTest9-\(ProcessInfo.processInfo.processIdentifier)"))
+        func copyPaste(_ tv: RichTextView, _ from: NSRange, at: Int) {
+            board.clearContents(); tv.setSelectedRange(from)
+            _ = tv.writeSelection(to: board, types: tv.writablePasteboardTypes)
+            tv.setSelectedRange(NSRange(location: at, length: 0)); _ = tv.readSelection(from: board)
+        }
+        // <a> 链接里改字，撤销再重做：保存的是改后的字
+        let link = makeView("<a href=\"https://example.com\" class=\"btn\">hello</a>\n"), lh = UndoHost(); link.delegate = lh
+        link.setSelectedRange(NSRange(location: 2, length: 0)); step(lh) { type(link, "X") }
+        lh.um.undo(); lh.um.redo()
+        check("<a> 里改字撤销再重做", md(link), "[heXllo](https://example.com)\n")
+        // 多段 HTML 块：只删一段、在两段之间插入都不行
+        let div = "<div align=\"center\">\n<p>A</p>\n<p>B</p>\n</div>\n"
+        let d1 = makeView(div); d1.setSelectedRange(NSRange(location: 0, length: 2)); d1.deleteBackward(nil)
+        check("多段 HTML 块只删一段被拦下", "\(d1.string.hasPrefix("A\nB"))", "true")
+        let d2 = makeView(div)
+        check("多段 HTML 块中间插入被拦下", "\(d2.shouldChangeText(in: NSRange(location: 2, length: 0), replacementString: "hello\n"))", "false")
+        // 复制 HTML 块的一部分（不带末尾换行）贴在一段开头：后面的字不丢
+        let d3 = makeView(div + "\nimportant text\n"); let d3n = d3.string as NSString
+        copyPaste(d3, NSRange(location: 0, length: 3), at: d3n.range(of: "important").location)
+        check("HTML 块一部分贴在一段开头不吞后面的字", "\(md(d3).contains("important text"))", "true")
+        // 折叠块里：分隔线后、中间空行回车，折叠块不提前结束
+        let rule = makeView("<details>\n<summary>T</summary>\n\n---\n\nafter\n</details>\n")
+        rule.setSelectedRange(NSRange(location: (rule.string as NSString).range(of: "after").location - 1, length: 0))
+        rule.insertNewline(nil); type(rule, "x")
+        check("折叠块里分隔线后回车", md(rule), "<details>\n<summary>T</summary>\n\n---\n\nx\n\nafter\n\n</details>\n")
+        let mid = makeView("<details>\n<summary>T</summary>\n\nbefore\n\nafter\n</details>\n")
+        mid.setSelectedRange(NSRange(location: NSMaxRange((mid.string as NSString).range(of: "before")), length: 0))
+        mid.insertNewline(nil); mid.insertNewline(nil)
+        check("折叠块中间空行回车", md(mid), "<details>\n<summary>T</summary>\n\nbefore\n\n&nbsp;\n\n&nbsp;\n\nafter\n\n</details>\n")
+        let html = makeView("<details>\n<summary>T</summary>\n\n<div align=\"center\">\n<p>hi</p>\n</div>\n\nafter\n</details>\n")
+        html.setSelectedRange(NSRange(location: NSMaxRange((html.string as NSString).range(of: "hi")), length: 0))
+        html.insertNewline(nil); type(html, "x")
+        check("折叠块里 HTML 块后回车", md(html), "<details>\n<summary>T</summary>\n\n<div align=\"center\">\n<p>hi</p>\n</div>\n\nx\n\nafter\n\n</details>\n")
+        // 整行公式贴进表格：变成行内公式，表格不拆开
+        let math = makeView("$$\nx^2\n$$\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n")
+        copyPaste(math, NSRange(location: 0, length: 1), at: (math.string as NSString).range(of: "1").location + 1)
+        check("整行公式贴进表格", md(math), "$$\nx^2\n$$\n\n| A | B |\n| --- | --- |\n| 1$x^2$ | 2 |\n")
+        // 代码块里插入图片、公式：不插（那里只存文字）；贴进去的公式变成原文
+        let code = makeView("```swift\ncode\n```\n"); code.setSelectedRange(NSRange(location: 2, length: 0))
+        code.insertInlineMath("x+1"); code.insertImage(path: "pic.png", alt: "img")
+        check("代码块里不插图片公式", code.string, "code\n")
+        let cm = makeView("$x$ 甲\n\n```swift\ncode\n```\n")
+        copyPaste(cm, NSRange(location: 0, length: 1), at: (cm.string as NSString).range(of: "code").location + 2)
+        check("公式贴进代码块变原文", md(cm), "$x$ 甲\n\n```swift\nco$x$de\n```\n")
+        // 自己做的代码块，复制贴在正下方：还是两块
+        let own = makeView("let a = 1\n\nend\n"); own.setSelectedRange(NSRange(location: 0, length: 0)); own.setKind(.code("swift"))
+        copyPaste(own, NSRange(location: 0, length: 10), at: 10)
+        check("自己做的代码块贴在正下方不并成一块", md(own), "```swift\nlet a = 1\n```\n\n```swift\nlet a = 1\n```\n\nend\n")
+        // 代码块下面一行改成同语言代码：并进去
+        let join = makeView("```swift\nlet a = 1\n```\n\nlet b = 2\n"); join.setSelectedRange(NSRange(location: (join.string as NSString).range(of: "let b").location, length: 0))
+        join.setKind(.code("swift"))
+        check("代码块下面一行改成同语言代码并进去", md(join), "```swift\nlet a = 1\nlet b = 2\n```\n")
+        board.releaseGlobally()
+    }
+    // 实体、编码、写作工具、在线图片：审查找到的问题
+    do {
+        let img = makeView("<img src=\"a.png\" alt=\"A &amp;lt; B\">\n")
+        check("<img> 的 alt 实体只还原一次", img.textStorage!.attribute(DMKey.alt, at: 0, effectiveRange: nil) as? String ?? "nil", "A &lt; B")
+        check("<a> 的 title 里的引号转义", RichHTML.parseAnchorOpenTag("<a href=\"u\" title='a\"b'>")?.title ?? "nil", "\"a\\\"b\"")
+        let utf16 = "一　标题\n正文 text\n".data(using: .utf16LittleEndian)!
+        check("无 BOM 的 UTF-16 含“一”和全角空格", MarkdownDocument.decode(utf16), "一　标题\n正文 text\n")
+        let nb = makeView("a&nbsp;b\n"); nb.setSelectedRange(NSRange(location: 0, length: 3)); nb.toggleInlineCode()
+        check("含 &nbsp; 的文字设成行内代码不断开", md(nb), "`a\u{00A0}b`\n")
+        check("没有主机名的网址不算在线图片", "\(RemoteImages.url(for: "https://") == nil && RemoteImages.url(for: "http:") == nil)", "true")
+        let crlf = "---\r\ntitle: x\r\n---\r\n正文\r\n"
+        let yaml = WritingToolsGuard.ignoredRanges(inSource: crlf, enclosingRange: NSRange(location: 0, length: (crlf as NSString).length)).map(\.rangeValue)
+        check("写作工具跳过 CRLF 的 YAML", "\(yaml.contains { $0.location == 0 && $0.length >= 17 })", "true")
+        let mdThenCode = "```markdown\n# T\n```\n\n正文\n\n```js\nx\n```"
+        check("开头是 markdown 代码块、结尾是另一个代码块：不拆", SiriAIManager.stripOuterMarkdownFence(mdThenCode), mdThenCode)
+    }
+    // 交叉审查找到的问题
+    do {
+        let board = NSPasteboard(name: NSPasteboard.Name("DropMDTest10-\(ProcessInfo.processInfo.processIdentifier)"))
+        func copyPaste(_ tv: RichTextView, _ from: NSRange, at: Int) {
+            board.clearContents(); tv.setSelectedRange(from)
+            _ = tv.writeSelection(to: board, types: tv.writablePasteboardTypes)
+            tv.setSelectedRange(NSRange(location: at, length: 0)); _ = tv.readSelection(from: board)
+        }
+        // 提示框标题行末尾插脚注：编号不丢
+        let fn = makeView("> [!NOTE]\n> body\n"); fn.setSelectedRange(NSRange(location: 2, length: 0)); fn.insertFootnote(label: "1", note: "n")
+        check("提示框标题行插脚注编号不丢", "\(md(fn).components(separatedBy: "[^1]").count - 1)", "2")
+        // 提示框标题行改成标题：不再是原样显示的字
+        let h1 = makeView("> [!NOTE]\n> body\n"); h1.setSelectedRange(NSRange(location: 0, length: 0)); h1.setKind(.heading(1))
+        check("提示框标题行改成标题后不是原样文字", "\(h1.textStorage!.attribute(DMKey.literal, at: 0, effectiveRange: nil) == nil)", "true")
+        // HTML 块的一部分贴在一段末尾，再删掉后面的换行：后面的字不丢
+        let div = makeView("<div align=\"center\">\n<p>A</p>\n<p>B</p>\n</div>\n\nhello\n\nworld\n"), dns = div.string as NSString
+        copyPaste(div, NSRange(location: 0, length: 3), at: NSMaxRange(dns.range(of: "hello")))
+        div.setSelectedRange(NSRange(location: (div.string as NSString).range(of: "world").location, length: 0)); div.deleteBackward(nil)
+        check("HTML 块贴在段末再退格不吞后面的字", "\(md(div).contains("world"))", "true")
+        // 两个同语言代码块之间的两段一起改成代码：不从中间断开
+        let mid = makeView("```swift\na\n```\n\nb\n\nc\n\n```swift\nd\n```\n"), mns = mid.string as NSString
+        mid.setSelectedRange(NSUnionRange(mns.range(of: "b"), mns.range(of: "c"))); mid.setKind(.code("swift"))
+        check("两块代码之间的两段改成代码不断开", "\(md(mid).contains("a\nb\nc"))", "true")
+        // 表头设成行内代码再取消：还是粗体
+        let th = makeView("| A | B |\n| --- | --- |\n| 1 | 2 |\n"); th.setSelectedRange(NSRange(location: 0, length: 1))
+        th.toggleInlineCode(); th.setSelectedRange(NSRange(location: 0, length: 1)); th.toggleInlineCode()
+        check("表头取消行内代码后还是粗体", "\(RichStyle.isBold(th.textStorage!.attribute(.font, at: 0, effectiveRange: nil) as? NSFont))", "true")
+        // 公式末尾是 \$ 的整行公式贴进表格：\$ 不被去掉
+        let dollar = makeView("$$\n100\\$\n$$\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n")
+        copyPaste(dollar, NSRange(location: 0, length: 1), at: (dollar.string as NSString).range(of: "1").location + 1)
+        check("末尾 \\$ 的公式贴进表格", "\(md(dollar).contains("| 1$100\\$$ | 2 |"))", "true")
+        board.releaseGlobally()
     }
 print(failures == 0 ? "全部通过" : "失败 \(failures) 项")
     if failures > 0 { exit(1) }

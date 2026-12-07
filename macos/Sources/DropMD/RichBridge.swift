@@ -852,23 +852,7 @@ enum RichBridge {
                 let fresh = (a[DMKey.htmlInlineID] as? String).map { seen.insert($0).inserted } ?? true
                 guard fresh else { return }
                 if htmlInline == "&nbsp;" {
-                    var r = MDRun(text: "&nbsp;")
-                    r.bold = RichStyle.isBold(a[.font] as? NSFont)
-                    r.italic = ((a[.obliqueness] as? Double) ?? 0) != 0
-                    r.strike = ((a[.strikethroughStyle] as? Int) ?? 0) != 0
-                    r.highlight = a[DMKey.highlight] != nil
-                    let shift = (a[.superscript] as? Int) ?? 0
-                    r.sup = shift > 0
-                    r.sub = shift < 0 || shift == 2
-                    r.kbd = a[DMKey.kbd] != nil
-                    r.link = a[DMKey.link] as? String
-                    if r.link != nil {
-                        r.title = a[DMKey.title] as? String
-                        r.underline = a[DMKey.underline] != nil   // 链接本身的下划线不算
-                    } else {
-                        r.underline = ((a[.underlineStyle] as? Int) ?? 0) != 0
-                    }
-                    out.append(r)
+                    out.append(makeRun(text: a[DMKey.inlineCode] != nil ? "\u{00A0}" : "&nbsp;", attributes: a))   // 代码里实体不还原：写成不断行空格本身
                 } else {
                     var r = MDRun(text: htmlInline)
                     r.literal = true
@@ -916,26 +900,31 @@ enum RichBridge {
                 .replacingOccurrences(of: "\u{FFFC}", with: "")
             guard !text.isEmpty else { return }
             if a[DMKey.softBreak] != nil { text = text.replacingOccurrences(of: " ", with: "\n") }
-            var r = MDRun(text: text)
-            r.bold = RichStyle.isBold(a[.font] as? NSFont)
-            r.italic = ((a[.obliqueness] as? Double) ?? 0) != 0
-            r.underline = ((a[.underlineStyle] as? Int) ?? 0) != 0
-            r.strike = ((a[.strikethroughStyle] as? Int) ?? 0) != 0
-            r.highlight = a[DMKey.highlight] != nil
-            let shift = (a[.superscript] as? Int) ?? 0
-            r.sup = shift > 0
-            r.sub = shift < 0 || shift == 2
-            r.kbd = a[DMKey.kbd] != nil
-            r.code = a[DMKey.inlineCode] != nil
-            r.literal = a[DMKey.literal] != nil
-            r.link = a[DMKey.link] as? String
-            if r.link != nil {
-                r.title = a[DMKey.title] as? String
-                r.underline = a[DMKey.underline] != nil   // 链接本身显示为带下划线，只算用户加的（<u>）
-            }
-            out.append(r)
+            out.append(makeRun(text: text, attributes: a))
         }
         return out
+    }
+
+    /// 从富文本属性提取行内格式，供普通文字与 &nbsp; 共用
+    private static func makeRun(text: String, attributes a: [NSAttributedString.Key: Any]) -> MDRun {
+        var r = MDRun(text: text)
+        r.bold = RichStyle.isBold(a[.font] as? NSFont)
+        r.italic = ((a[.obliqueness] as? Double) ?? 0) != 0
+        r.underline = ((a[.underlineStyle] as? Int) ?? 0) != 0
+        r.strike = ((a[.strikethroughStyle] as? Int) ?? 0) != 0
+        r.highlight = a[DMKey.highlight] != nil
+        let shift = (a[.superscript] as? Int) ?? 0
+        r.sup = shift > 0
+        r.sub = shift < 0 || shift == 2
+        r.kbd = a[DMKey.kbd] != nil
+        r.code = a[DMKey.inlineCode] != nil
+        r.literal = a[DMKey.literal] != nil
+        r.link = a[DMKey.link] as? String
+        if r.link != nil {
+            r.title = a[DMKey.title] as? String
+            r.underline = a[DMKey.underline] != nil   // 链接本身显示为带下划线，只算用户加的（<u>）
+        }
+        return r
     }
 
     private static func group(_ entries: [Entry]) -> [MDBlock] {
@@ -1160,25 +1149,34 @@ final class ImageAttachmentCell: NSTextAttachmentCell {
             timer = nil
             return
         }
+        // 图已被删掉（还留在撤销记录里）：停掉，不再每帧整篇找它；撤销放回来、重新排版时 cellFrame 再启动
+        guard refreshDisplay() else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
         currentFrame = (currentFrame + 1) % frameCount
         rep.setProperty(.currentFrame, withValue: currentFrame)
-        refreshDisplay()
         scheduleNextFrame()
     }
 
-    @MainActor private func refreshDisplay() {
-        guard let lm = layoutManager, let storage = lm.textStorage, let attachment else { return }
+    /// 重画这张图；图已不在文字里时返回 false
+    @MainActor private func refreshDisplay() -> Bool {
+        guard let lm = layoutManager, let storage = lm.textStorage, let attachment else { return false }
         if lastCharIndex >= 0, lastCharIndex < storage.length,
            (storage.attribute(.attachment, at: lastCharIndex, effectiveRange: nil) as? NSTextAttachment) === attachment {
             lm.invalidateDisplay(forCharacterRange: NSRange(location: lastCharIndex, length: 1))
-            return
+            return true
         }
+        var found = false
         storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
             guard (value as? NSTextAttachment) === attachment else { return }
             lastCharIndex = range.location
             lm.invalidateDisplay(forCharacterRange: range)
+            found = true
             stop.pointee = true
         }
+        return found
     }
 
     override func cellSize() -> NSSize {
@@ -1189,6 +1187,7 @@ final class ImageAttachmentCell: NSTextAttachmentCell {
                             glyphPosition position: NSPoint, characterIndex charIndex: Int) -> NSRect {
         layoutManager = textContainer.layoutManager
         lastCharIndex = charIndex
+        if timer == nil, frameCount > 1, bitmapRep != nil { scheduleNextFrame() }
         let pad = textContainer.lineFragmentPadding * 2
         let containerAvail = max(40, (textContainer.size.width > 0 ? textContainer.size.width - pad : maxSize.width))
         if let frac = widthFraction {

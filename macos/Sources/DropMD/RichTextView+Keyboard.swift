@@ -15,11 +15,12 @@ extension RichTextView {
             if attrs[DMKey.htmlBlockID] != nil {
                 _ = storage.attribute(DMKey.htmlBlockID, at: para.location, longestEffectiveRange: &block,
                                       in: NSRange(location: 0, length: storage.length))
+                block = ns.paragraphRange(for: block)
             }
             let before = selectedRange().location == block.location && block.length > 1
             let endsWithNewline = block.length > 0 && ns.character(at: NSMaxRange(block) - 1) == 0x0A
             let at = before ? block.location : NSMaxRange(block)
-            let body = RichStyle.typingAttributes(for: .body)
+            let body = RichStyle.typingAttributes(for: .body, inDetails: attrs[DMKey.inDetails] != nil)   // 折叠块里的块旁边，新的一段也在折叠块里
             guard shouldChangeText(in: NSRange(location: at, length: 0), replacementString: "\n") else { return }
             storage.replaceCharacters(in: NSRange(location: at, length: 0), with: NSAttributedString(string: "\n", attributes: body))
             didChangeText()
@@ -43,7 +44,7 @@ extension RichTextView {
             return
         }
         // 折叠块标题末尾回车：后面已有空的内容段落时直接移过去，不再多插一个空行
-        if kind == .summary, selectedRange().location == NSMaxRange(para) - 1, NSMaxRange(para) < (string as NSString).length {
+        if kind == .summary, selectedRange().length == 0, selectedRange().location == NSMaxRange(para) - 1, NSMaxRange(para) < (string as NSString).length {
             let next = paragraphRange(at: NSMaxRange(para))
             let nextAttrs = paragraphAttributes(next)
             let nextText = (string as NSString).substring(with: next).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -53,8 +54,9 @@ extension RichTextView {
                 return
             }
         }
-        // 折叠块内容中的空行再按回车：离开折叠块
-        if kind == .body && content.isEmpty && attrs[DMKey.inDetails] != nil {
+        // 折叠块内容最后的空行再按回车：离开折叠块（中间的空行照常换行，否则后面的内容被挤出折叠块）
+        if kind == .body && content.isEmpty && attrs[DMKey.inDetails] != nil && selectedRange().length == 0,
+           NSMaxRange(para) >= (string as NSString).length || paragraphAttributes(paragraphRange(at: NSMaxRange(para)))[DMKey.inDetails] == nil {
             setInDetails(false)
             return
         }
@@ -371,9 +373,9 @@ extension RichTextView {
         guard para.length > 0 else { return }
         let attrs = storage.attributes(at: para.location, effectiveRange: nil)
         // 提示框标题行：标题要单独一行才算提示框，这一行里打的字保存时放到下一行
-        if attrs[DMKey.callout] != nil, loc >= para.location, loc <= NSMaxRange(para) {
-            var end = NSMaxRange(para)
-            if end > para.location, (string as NSString).character(at: end - 1) == 0x0A { end -= 1 }
+        var end = NSMaxRange(para)
+        if (string as NSString).character(at: end - 1) == 0x0A { end -= 1 }
+        if attrs[DMKey.callout] != nil, loc >= para.location, loc <= end {   // 换行符后面（文末空行）不算
             setSelectedRange(NSRange(location: end, length: 0))
             if !newline { insertNewline(nil) }
             return

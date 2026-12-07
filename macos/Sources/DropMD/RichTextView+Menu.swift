@@ -6,6 +6,7 @@ extension RichTextView {
 
 
     override func rightMouseDown(with event: NSEvent) {
+        if window?.firstResponder !== self { onFocus?() }   // 右键菜单里的操作也要基于左边刚改的字
         selectionBeforeMenu = selectedRange()
         super.rightMouseDown(with: event)
         selectionBeforeMenu = nil
@@ -364,17 +365,7 @@ extension RichTextView {
     /// 光标所在提示框的标题行（[!NOTE] 那一段）
     private func calloutHeader() -> NSRange? {
         guard let storage = textStorage, storage.length > 0 else { return nil }
-        let ns = storage.string as NSString
-        var para = ns.paragraphRange(for: NSRange(location: min(selectedRange().location, storage.length - 1), length: 0))
-        while true {
-            if storage.attribute(DMKey.callout, at: para.location, effectiveRange: nil) != nil { return para }
-            guard para.location > 0 else { return nil }
-            let prev = ns.paragraphRange(for: NSRange(location: para.location - 1, length: 0))
-            let a = storage.attributes(at: prev.location, effectiveRange: nil)
-            guard RichBridge.kind(of: a) == .quote,
-                  RichLayoutManager.sameQuote(a, storage.attributes(at: para.location, effectiveRange: nil)) else { return nil }
-            para = prev
-        }
+        return RichLayoutManager.calloutHeader(at: min(selectedRange().location, storage.length - 1), in: storage)
     }
 
     @objc func setCalloutType(_ sender: Any?) {

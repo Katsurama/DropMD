@@ -186,6 +186,8 @@ struct RichTextEditor: NSViewRepresentable {
             reloadWork?.cancel()
             reloadWork = nil
             // 目录改变时等单页修改写回；这时绑定尚没有刚打的字。
+            // 输入法还有没确认的字：等确认后再载入（按 Esc 取消不会通知，所以过一会儿再看）
+            if pendingView == nil, tv.hasMarkedText(), parent.text != lastMarkdown || tv.baseURL != parent.baseURL { scheduleReload(tv); return }
             guard pendingView == nil, !tv.hasMarkedText(), let storage = tv.textStorage else { return }
             let text = parent.text
             let textChanged = text != lastMarkdown
@@ -234,7 +236,10 @@ struct RichTextEditor: NSViewRepresentable {
             }
             // 停顿片刻再转换为 Markdown，连续输入时不卡顿（自动保存会在之后写入）
             // 文档越大转换越久：等待时间跟着上次的耗时变长，长文档里不会每次停顿都卡一下（保存、关窗前仍立刻写回）
-            scheduleFlush(after: max(0.25, min(3, lastFlushSeconds * 8)))
+            // 光标不在单页里时改的（双页里焦点在左边，点了右边的待办方框、右键菜单）：马上写回，
+            // 否则接着在左边打的字等这次写回时被单页的旧内容盖掉
+            let focused = pendingView?.window?.firstResponder === pendingView
+            scheduleFlush(after: focused ? max(0.25, min(3, lastFlushSeconds * 8)) : 0)
             // 查找框开着：单页改的字要等写回才进文档，这里先按单页现在的文字重新找，高亮不错位
             MainActor.assumeIsolated { parent.controller.finder.refresh() }
         }
@@ -298,7 +303,15 @@ struct RichTextEditor: NSViewRepresentable {
             pendingView = nil
             // 没改过的段落保持原文，只有改过的才按标准写法写
             let started = Date()
-            let md = MarkdownCodec.serialize(RichBridge.blocks(from: storage), preserving: parent.text)
+            // 输入法还没确认的字（拼音、假名）不写进文档：⌘S、自动保存、关窗口时可能正好在输入
+            var source: NSAttributedString = storage
+            let marked = tv.markedRange()
+            if tv.hasMarkedText(), marked.location != NSNotFound, marked.length > 0, NSMaxRange(marked) <= storage.length {
+                let copy = NSMutableAttributedString(attributedString: storage)
+                copy.deleteCharacters(in: marked)
+                source = copy
+            }
+            let md = MarkdownCodec.serialize(RichBridge.blocks(from: source), preserving: parent.text)
             lastFlushSeconds = Date().timeIntervalSince(started)
             lastMarkdown = md
             if parent.text != md { parent.text = md }

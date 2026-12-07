@@ -15,7 +15,6 @@ final class FindModel: ObservableObject {
     /// 当前要查的编辑区（单页，或双页里光标所在的一边）
     var target: () -> NSTextView? = { nil }
     private weak var highlighted: NSTextView?
-    private var painted: [NSRange] = []
     private var matches: [NSRange] = []
     /// shortcut: 匹配超过这么多处只高亮前面这些，长文档里搜一个字不卡；不够用时再提高
     static let maxMatches = 5000
@@ -39,8 +38,8 @@ final class FindModel: ObservableObject {
         let sel = tv.selectedRange()
         guard sel.length > 0 else { return }
         if !visible { visible = true }
-        query = (tv.string as NSString).substring(with: sel)
-        search(jump: true)   // 词和上次一样时 query 没变，不会自动重新找
+        let text = (tv.string as NSString).substring(with: sel)
+        if query == text { search(jump: true) } else { query = text }   // 词和上次一样时 query 没变，不会自动重新找
         focusRequest += 1
     }
 
@@ -58,8 +57,11 @@ final class FindModel: ObservableObject {
         // 每次都按现在的文字重新找：改过字、换了一边以后，记下的位置可能已经不对（越界会崩溃）。
         // 从光标处（上次选中的那处）开始数，再往前或往后一处
         search(jump: false)
-        guard !matches.isEmpty else { return }
-        current = (current + delta + matches.count) % matches.count
+        guard !matches.isEmpty, let tv = target() else { return }
+        // 下一处：光标后面第一处（选中的正是某处时跳过它）；上一处：光标前面最后一处
+        let sel = tv.selectedRange()
+        current = delta > 0 ? matches.firstIndex { $0.location > sel.location || ($0.location == sel.location && sel.length == 0) } ?? 0
+                            : matches.lastIndex { $0.location < sel.location } ?? matches.count - 1
         reveal()
     }
 
@@ -81,8 +83,7 @@ final class FindModel: ObservableObject {
         let caret = tv.selectedRange().location
         current = matches.firstIndex { $0.location >= caret } ?? 0
         if jump, let first = matches.firstIndex(where: { NSMaxRange($0) > caret }) { current = first }
-        paint(tv)
-        if !matches.isEmpty, jump { reveal() }
+        if !matches.isEmpty, jump { reveal() } else { paint(tv) }
     }
 
     private func reveal() {
@@ -101,16 +102,18 @@ final class FindModel: ObservableObject {
         for (i, r) in matches.enumerated() where NSMaxRange(r) <= (tv.string as NSString).length {
             lm.addTemporaryAttribute(.backgroundColor, value: i == current ? NSColor.findHighlightColor : all, forCharacterRange: r)
         }
-        painted = matches
         highlighted = tv
     }
 
     private func clearHighlights() {
-        defer { painted = []; highlighted = nil }
+        defer { highlighted = nil }
         guard let tv = highlighted, let lm = tv.layoutManager else { return }
-        // 只清自己画过的地方：输入法正在输入的那段也用临时底色，不能整篇清
+        // 整篇清（改字后底色会跟着字挪，记下的位置不准），只留输入法正在输入的那段（它也用临时底色）
         let length = (tv.string as NSString).length
-        for r in painted { lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSIntersectionRange(r, NSRange(location: 0, length: length))) }
+        let raw = tv.hasMarkedText() ? tv.markedRange() : NSRange(location: NSNotFound, length: 0)
+        let marked = raw.location != NSNotFound && NSMaxRange(raw) <= length ? raw : NSRange(location: length, length: 0)
+        lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: marked.location))
+        lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: NSMaxRange(marked), length: length - NSMaxRange(marked)))
     }
 }
 

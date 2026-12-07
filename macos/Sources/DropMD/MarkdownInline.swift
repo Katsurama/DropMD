@@ -162,16 +162,17 @@ private struct InlineParser {
             // 链接
             if ch == "[", let m = linkAt(i, hi) {
                 flush()
-                // 链接文字为空或只有空格：显示不出链接，原样当文字，网址不丢
-                if c[m.labelLo..<m.labelHi].allSatisfy(\.isWhitespace) {
+                var inner = st
+                inner.link = m.url
+                inner.title = m.title
+                let label = parse(m.labelLo, m.labelHi, inner)
+                // 链接文字为空或只有空格（如 [](网址)、[<b></b>](网址)）：显示不出链接，原样当文字，网址不丢
+                if label.allSatisfy({ !$0.code && !$0.literal && $0.image == nil && $0.text.allSatisfy(\.isWhitespace) }) {
                     out.append(st.literal(String(c[i..<m.end])))
                     i = m.end
                     continue
                 }
-                var inner = st
-                inner.link = m.url
-                inner.title = m.title
-                out += parse(m.labelLo, m.labelHi, inner)
+                out += label
                 i = m.end
                 continue
             }
@@ -436,6 +437,13 @@ private struct InlineParser {
         while j < hi {
             if c[j] == "\\" {
                 j += 2
+                continue
+            }
+            // 行内代码里的 ] 不算链接文字的结尾
+            if c[j] == "`" {
+                let n = runLength("`", j, hi)
+                if let end = closingBackticks(n, from: j + n, hi) { j = end + n; continue }
+                j += n
                 continue
             }
             if c[j] == "[" {

@@ -248,7 +248,8 @@ final class MathAttachmentCell: NSTextAttachmentCell {
     /// 排版时记下排版器：屏幕外（还没画过）的公式渲染好后也能更新尺寸
     override func cellFrame(for textContainer: NSTextContainer, proposedLineFragment lineFrag: NSRect,
                             glyphPosition position: NSPoint, characterIndex charIndex: Int) -> NSRect {
-        layoutManager = textContainer.layoutManager
+        // 导出 PDF 的临时排版（普通 NSTextView）不记：导出完它就释放了，编辑区里还没画好的公式再也收不到更新
+        if layoutManager == nil || textContainer.textView is RichTextView { layoutManager = textContainer.layoutManager }
         return super.cellFrame(for: textContainer, proposedLineFragment: lineFrag, glyphPosition: position, characterIndex: charIndex)
     }
 

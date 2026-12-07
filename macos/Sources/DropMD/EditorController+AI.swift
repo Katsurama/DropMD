@@ -116,6 +116,9 @@ extension EditorController {
             var attrs = target.range.location < storage.length
                 ? storage.attributes(at: target.range.location, effectiveRange: nil)
                 : r.typingAttributes
+            // 选区开头是脚注编号、提示框标题、行内代码、图片、公式这类：它们的上标、粗体、等宽字体、底色不是文字样式，不沿用
+            let fromToken = [NSAttributedString.Key.attachment, DMKey.image, DMKey.math, DMKey.callout, DMKey.literal, DMKey.inlineCode, DMKey.htmlInline]
+                .contains { attrs[$0] != nil }
             // 只沿用段落和文字样式：选区开头若是公式、图片、链接、HTML，带着它们的标记，整段译文保存时会变成那个公式或被丢掉
             for key in [NSAttributedString.Key.attachment, .link, DMKey.math, DMKey.image, DMKey.imageID, DMKey.alt,
                         DMKey.imageWidth, DMKey.imageHeight, DMKey.title, DMKey.link, DMKey.linkTitle, DMKey.htmlInline,
@@ -128,6 +131,12 @@ extension EditorController {
                 attrs[.underlineStyle] = attrs[DMKey.underline] != nil ? NSUnderlineStyle.single.rawValue : nil
                 attrs[.underlineColor] = nil
             }
+            if fromToken {
+                attrs[.superscript] = nil
+                if #available(macOS 15.2, *) { attrs[.writingToolsExclusion] = nil }
+                attrs[.font] = RichStyle.baseFont(for: RichBridge.kind(of: attrs))   // 标题、表头的粗体由下面 refreshInlineLook 补上
+            }
+            RichStyle.refreshInlineLook(&attrs)
             // 译文是普通文字：不留链接、脚注的蓝色（公式没有文字颜色，也按正文配）
             attrs[.foregroundColor] = RichStyle.textColor(for: RichBridge.kind(of: attrs))
             r.replace(target.range, with: NSAttributedString(string: translated, attributes: attrs),
@@ -215,14 +224,38 @@ extension EditorController {
         }
         let baseURL = fileURL?.deletingLastPathComponent()
         if let sel = target.richSelection, let r = richView, let storage = r.textStorage, NSMaxRange(sel) <= storage.length {
-            let writeRange = insertionOnly ? NSRange(location: NSMaxRange(sel), length: 0) : sel
-            let rendered = NSMutableAttributedString(attributedString: RichBridge.attributed(markdown: markdown, baseURL: baseURL))
+            var writeRange = insertionOnly ? NSRange(location: NSMaxRange(sel), length: 0) : sel
+            let blocks = MarkdownCodec.parse(markdown)
+            var rendered = NSMutableAttributedString(attributedString: RichBridge.attributed(from: blocks, baseURL: baseURL))
             if insertionOnly {
                 if writeRange.location > 0, !(storage.string as NSString).substring(to: writeRange.location).hasSuffix("\n") {
                     rendered.insert(NSAttributedString(string: "\n", attributes: RichStyle.attributes(for: MDRun(), kind: .body)), at: 0)
                 }
-            } else if !target.isFullDocument, rendered.string.hasSuffix("\n") {
-                rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1))
+            } else if !target.isFullDocument {
+                // 只换选中的一部分：结果是表格、标题、列表这类整段内容时，和选区前后同一段的字分开，不并进同一段
+                let ns = storage.string as NSString
+                var isBlock = true
+                if blocks.count == 1, case .line(let l) = blocks[0], l.kind == .body { isBlock = false }
+                let endsWithNewline = sel.length > 0 && ns.character(at: NSMaxRange(sel) - 1) == 0x0A
+                let textBefore = sel.location > 0 && ns.character(at: sel.location - 1) != 0x0A
+                let atLineEnd = !endsWithNewline && NSMaxRange(sel) < ns.length && ns.character(at: NSMaxRange(sel)) == 0x0A
+                let textAfter = !endsWithNewline && NSMaxRange(sel) < ns.length && !atLineEnd
+                // 表格、分隔线、折叠块后面补的空段落只在文末才要
+                switch blocks.last {
+                case .table?, .rule?, .details?:
+                    if NSMaxRange(sel) < ns.length, rendered.string.hasSuffix("\n\n") { rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1)) }
+                default: break
+                }
+                if isBlock, atLineEnd {
+                    writeRange.length += 1   // 连这一行的换行一起换掉：整段内容用自己的换行结尾（表格最后一格的换行不能换成正文的）
+                } else if rendered.string.hasSuffix("\n"), !endsWithNewline, !(isBlock && textAfter) {
+                    rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1))
+                }
+                if isBlock, textBefore {
+                    rendered.insert(NSAttributedString(string: "\n", attributes: r.newlineAttributes(at: sel.location - 1)), at: 0)
+                }
+                // 只是一段文字：照所在段落的样式（表格一格、标题、列表、折叠块），不把那一段改成正文
+                if !isBlock { rendered = NSMutableAttributedString(attributedString: r.fitted(rendered, to: r.paragraphAttributes(r.paragraphRange(at: sel.location)))) }
             }
             r.replace(writeRange, with: rendered, caret: writeRange.location + rendered.length)
             r.refreshTypingAttributes()
@@ -236,7 +269,20 @@ extension EditorController {
                 let prefix = before.isEmpty ? "" : String(repeating: eol, count: 2 - Self.trailingNewlines(before))
                 output = prefix + inSourceEOL(markdown) + eol
             } else {
-                let text = inSourceEOL(markdown)
+                var text = inSourceEOL(markdown)
+                if !target.isFullDocument {
+                    // 和单页一样：整段内容和选区前后同一行的字分开；选区以换行结尾时保留换行
+                    let ns = tv.string as NSString
+                    var isBlock = true
+                    let blocks = MarkdownCodec.parse(markdown)
+                    if blocks.count == 1, case .line(let l) = blocks[0], l.kind == .body { isBlock = false }
+                    let endsWithNewline = sel.length > 0 && [0x0A, 0x0D].contains(ns.character(at: NSMaxRange(sel) - 1))
+                    let textBefore = sel.location > 0 && ![0x0A, 0x0D].contains(ns.character(at: sel.location - 1))
+                    let textAfter = !endsWithNewline && NSMaxRange(sel) < ns.length && ![0x0A, 0x0D].contains(ns.character(at: NSMaxRange(sel)))
+                    while text.last?.isNewline == true { text.removeLast() }
+                    if endsWithNewline || (isBlock && textAfter) { text += sourceEOL }
+                    if isBlock, textBefore { text = sourceEOL + text }
+                }
                 output = (target.isFullDocument && text.last?.isNewline != true) ? text + sourceEOL : text
             }
             replace(writeRange, with: output)
@@ -560,7 +606,6 @@ extension EditorController {
             alert(String(localized: "没有可翻译的正文"), String(localized: "当前文档中没有可翻译的自然语言内容。"))
             return
         }
-        isTranslatingDocument = true
         documentTranslationRequest = DocumentTranslationRequest(
             targetLanguage: languageID,
             sourceMarkdown: source,
@@ -571,7 +616,6 @@ extension EditorController {
     /// id：只有当前这次请求的结果才算（被新请求替换、关了窗口的旧请求不再打开新文档、不清掉新请求）
     func finishDocumentTranslation(_ translatedMarkdown: String, id: UUID) {
         guard documentTranslationRequest?.id == id else { return }
-        isTranslatingDocument = false
         documentTranslationRequest = nil
         PendingDraftStore.store(translatedMarkdown)
         do {
@@ -583,13 +627,11 @@ extension EditorController {
     }
 
     func cancelDocumentTranslation() {
-        isTranslatingDocument = false
         documentTranslationRequest = nil
     }
 
     func failDocumentTranslation(_ error: Error, id: UUID) {
         guard documentTranslationRequest?.id == id else { return }
-        isTranslatingDocument = false
         documentTranslationRequest = nil
         if error is CancellationError { return }
         alert(String(localized: "翻译整篇文档失败"), error.localizedDescription)
@@ -689,7 +731,7 @@ extension EditorController {
         if let r = rich {
             r.insertImage(path: markdownPath, alt: alt)
         } else {
-            replaceSelection(with: "![\(alt)](\(MarkdownCodec.encodeURL(RichTextView.encodedImagePath(markdownPath))))")
+            replaceSelection(with: "![\(MarkdownCodec.escapeAlt(alt))](\(MarkdownCodec.encodeURL(RichTextView.encodedImagePath(markdownPath))))")
         }
     }
 }

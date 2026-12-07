@@ -43,7 +43,7 @@ enum DMKey {
 
     /// 段落类型相关的属性（切换段落样式时先全部清除）
     static let quoteBlock = NSAttributedString.Key("dm.quoteblock") // String：每段引用不同，空行隔开的两段引用（如提示框和下面的普通引用）才分得开
-    static let paragraphKeys = [heading, quote, code, task, list, depth, raw, rule, summary, detailsOpen, collapsed, start, listCode, codeBlock, quoteBlock, htmlRaw, htmlBlockID, htmlHidden]
+    static let paragraphKeys = [heading, quote, code, task, list, depth, raw, rule, summary, detailsOpen, collapsed, start, listCode, codeBlock, quoteBlock, htmlRaw, htmlBlockID, htmlHidden, callout]
 }
 
 /// 单页的页边距（“显示 → 页边距”、设置）：实际控制的是文字那一栏最宽多少，两边剩下的就是页边距
@@ -175,8 +175,10 @@ enum LinkTarget: Equatable {
         if scheme == nil || scheme == "file" {
             // 本机路径：去掉 #位置 和 ?参数，再把 %20 这类编码还原（不经过 URL，否则中文路径会被再编码一次）
             var path = scheme == "file" ? (URL(string: text)?.path ?? "") : String(text.split(separator: "#", omittingEmptySubsequences: false)[0])
-            if scheme == nil { path = String(path.split(separator: "?", omittingEmptySubsequences: false)[0]) }
-            path = path.removingPercentEncoding ?? path
+            if scheme == nil {   // file: 的 URL.path 已经还原过一次
+                path = String(path.split(separator: "?", omittingEmptySubsequences: false)[0])
+                path = path.removingPercentEncoding ?? path
+            }
             // 没保存过的文档（没有所在文件夹）里的相对路径找不到
             guard path.hasPrefix("/") || baseURL != nil else { return .missing(path) }
             let target = path.hasPrefix("/") ? URL(fileURLWithPath: path) : URL(fileURLWithPath: path, relativeTo: baseURL)
@@ -492,6 +494,19 @@ enum RichStyle {
     }
     static var kbdFont: NSFont { .monospacedSystemFont(ofSize: codeSize - 1, weight: .medium) }
 
+    /// 切换行内代码、按键、高亮、上下标后重算字体和底色。行内代码保存时不带其他样式，显示也不加粗、不加黄底；
+    /// 其他文字的粗体留着，另一个还开着的底色（高亮、按键）留着
+    static func refreshInlineLook(_ a: inout [NSAttributedString.Key: Any]) {
+        let code = a[DMKey.inlineCode] != nil
+        let kind = RichBridge.kind(of: a)   // 标题、折叠块标题、表头本来就是粗体
+        let bold = !code && (isBold(a[.font] as? NSFont) || kind.isHeading || kind == .summary || RichBridge.tableBlock(of: a)?.startingRow == 0)
+        var font = code ? .monospacedSystemFont(ofSize: inlineCodeSize, weight: .regular) : a[DMKey.kbd] != nil ? kbdFont : baseFont(for: RichBridge.kind(of: a))
+        font = setBold(font, bold)
+        if ((a[.superscript] as? Int) ?? 0) != 0 { font = scaled(font, 0.75) }
+        a[.font] = font
+        a[.backgroundColor] = code ? codeBackground : a[DMKey.highlight] != nil ? highlightBackground : a[DMKey.kbd] != nil ? kbdBackground : nil
+    }
+
     /// 单段文字的属性
     static func attributes(for r: MDRun, kind: RichKind) -> [NSAttributedString.Key: Any] {
         // 一定要设置颜色：不设置时 NSTextView 用黑色，暗色模式下看不清
@@ -556,9 +571,10 @@ enum RichStyle {
     }
 
     /// 新段落的输入属性（用于空文档、回车后的新段落等）
-    static func typingAttributes(for kind: RichKind) -> [NSAttributedString.Key: Any] {
+    static func typingAttributes(for kind: RichKind, inDetails: Bool = false) -> [NSAttributedString.Key: Any] {
         var a = attributes(for: MDRun(), kind: kind)
-        a[.paragraphStyle] = paragraphStyle(kind)
+        a[.paragraphStyle] = paragraphStyle(kind, inDetails: inDetails)
+        if inDetails { a[DMKey.inDetails] = true }
         for (k, v) in marks(for: kind) { a[k] = v }
         return a
     }
