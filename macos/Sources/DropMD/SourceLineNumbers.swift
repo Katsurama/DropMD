@@ -46,6 +46,8 @@ final class SplitScrollView: NSScrollView {
 
     private func applyScrollerStyle() {
         scrollerStyle = overlayScrollers ? .overlay : NSScroller.preferredScrollerStyle
+        // 双页里刚滚过、还没淡出就切到单页：取消淡出，否则单页的滚动条会被藏起来
+        if !overlayScrollers { fadeOut?.cancel(); fadeOut = nil }
         verticalScroller?.alphaValue = overlayScrollers ? 0 : 1
     }
 
@@ -71,15 +73,18 @@ final class SplitScrollView: NSScrollView {
     private func showScrollerBriefly() {
         guard overlayScrollers, let scroller = verticalScroller else { return }
         // 同一时间只显示一边：换到另一边滚动时，前一边的滚动条立刻收起
-        if let other = Self.shown, other !== self { other.fadeOut?.cancel(); other.verticalScroller?.alphaValue = 0 }
+        if let other = Self.shown, other !== self, other.overlayScrollers { other.fadeOut?.cancel(); other.verticalScroller?.alphaValue = 0 }
         Self.shown = self
         scroller.alphaValue = 1
         fadeOut?.cancel()
         let work = DispatchWorkItem { [weak self, weak scroller] in
-            guard let self, let scroller else { return }
+            guard let self, let scroller, self.overlayScrollers else { return }
             // 正在拖动滚动条时不淡出
             if NSEvent.pressedMouseButtons != 0 || self.pointerOnScroller() { return self.showScrollerBriefly() }
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.3; scroller.animator().alphaValue = 0 }
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; scroller.animator().alphaValue = 0 }, completionHandler: { [weak self] in
+                // 淡出途中切到了单页：滚动条要一直显示
+                MainActor.assumeIsolated { if self?.overlayScrollers == false { scroller.alphaValue = 1 } }
+            })
         }
         fadeOut = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
@@ -314,7 +319,7 @@ final class SourceLineNumberRulerView: NSRulerView {
 
     /// 各逻辑行起始 UTF-16 偏移量；恒定满足 [0] + 每个 0x0A 后的偏移。
     private var lineStarts: [Int] = [0]
-    private var cachedLength: Int = 0
+    private(set) var cachedLength: Int = 0
     private var lastActiveLine: Int?
 
     init(scrollView: NSScrollView, textView: NSTextView) {

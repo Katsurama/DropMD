@@ -411,10 +411,10 @@ final class EditorController: ObservableObject {
         guard !isRichMode, !richTextEdited, let rich = richView, rich.window?.firstResponder === rich,
               let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer else { return }
         let map = currentLineMap()
-        guard let i = map.lastIndex(where: { $0.offset <= rich.selectedRange().location }) else { return clearSourceMark() }
+        guard let i = Self.binarySearchLastIndex(map, where: { $0.offset <= rich.selectedRange().location }) else { return clearSourceMark() }
         let ns = tv.string as NSString
-        let start = Self.lineStart(map[i].line, in: ns)
-        var end = Self.lineStart(map[i].endLine, in: ns)
+        let start = lineStart(map[i].line, in: ns)
+        var end = lineStart(map[i].endLine, in: ns)
         while end > start, let u = Unicode.Scalar(ns.character(at: end - 1)), CharacterSet.whitespacesAndNewlines.contains(u) { end -= 1 }
         let range = NSRange(location: start, length: end - start)
         guard range != sourceMarkRange else { return }
@@ -441,6 +441,18 @@ final class EditorController: ObservableObject {
         sourceMarkRange = nil
     }
 
+    /// 左边原文的行索引由行号栏维护；它和现在的文字对不上时（还没收到改动）不用，退回从头数
+    private func sourceRuler(for ns: NSString) -> SourceLineNumberRulerView? {
+        guard let r = textView?.enclosingScrollView?.verticalRulerView as? SourceLineNumberRulerView, r.cachedLength == ns.length else { return nil }
+        return r
+    }
+    private func lineStart(_ line: Int, in ns: NSString) -> Int {
+        sourceRuler(for: ns)?.characterIndex(forLine: line) ?? Self.lineStart(line, in: ns)
+    }
+    private func lineNumber(in ns: NSString, at index: Int) -> Int {
+        sourceRuler(for: ns)?.lineIndex(forCharacter: min(index, ns.length)) ?? Self.lineNumber(in: ns, at: index)
+    }
+
     /// 第 line 行（从 0 开始）的第一个字的位置
     static func lineStart(_ line: Int, in ns: NSString) -> Int {
         var index = 0
@@ -457,7 +469,7 @@ final class EditorController: ObservableObject {
         // 只管你在左边操作的时候：右边改了字、左边跟着更新时也会走到这里，那时不能动右边（你正在右边打字）
         guard !isRichMode, let tv = textView, tv.window?.firstResponder === tv, let rich = richView else { return }
         clearSourceMark()   // 回到左边编辑了：左边不用再标
-        let line = Self.lineNumber(in: tv.string as NSString, at: tv.selectedRange().location)
+        let line = lineNumber(in: tv.string as NSString, at: tv.selectedRange().location)
         rich.sourceCaretLocation = richCaretLocation(at: tv.selectedRange().location, line: line)
         guard line != lastCursorLine else { return }
         lastCursorLine = line
@@ -482,7 +494,7 @@ final class EditorController: ObservableObject {
         let map = currentLineMap()
         guard entry < map.count else { return nil }
         let ns = tv.string as NSString
-        let start = Self.lineStart(map[entry].line, in: ns)
+        let start = lineStart(map[entry].line, in: ns)
         guard location >= start else { return range.location }
         var prefix = ns.substring(with: NSRange(location: start, length: location - start))
         // 嵌套列表项单行去掉缩进再试排，避免单独排一行时 4 格以上缩进被当成缩进代码块

@@ -366,6 +366,8 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         let hidden = hiddenRanges
         let pad = textContainers.first?.lineFragmentPadding ?? 5
         var loc = ns.paragraphRange(for: NSRange(location: min(chars.location, ns.length - 1), length: 0)).location
+        // 一屏里连着的有序列表项：接着上一项往下数，不用每项都往前数到第一项
+        var lastNumber: [Int: (next: Int, n: Int, inDetails: Bool)] = [:]
         while loc < NSMaxRange(chars) && loc < ns.length {
             let para = ns.paragraphRange(for: NSRange(location: loc, length: 0))
             loc = NSMaxRange(para)
@@ -427,7 +429,14 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                     numFontCache[font.pointSize] = f
                     return f
                 }()
-                let marker = "\(number(at: para.location, depth: d, in: storage))."
+                let n: Int
+                if attrs[DMKey.start] == nil, let last = lastNumber[d], last.next == para.location, last.inDetails == inDetails {
+                    n = last.n + 1
+                } else {
+                    n = number(at: para.location, depth: d, in: storage)
+                }
+                lastNumber[d] = (loc, n, inDetails)
+                let marker = "\(n)."
                 let markerAttrs: [NSAttributedString.Key: Any] = [.font: numFont, .foregroundColor: NSColor.secondaryLabelColor]
                 let size = (marker as NSString).size(withAttributes: markerAttrs)
                 let right = origin.x + line.minX + shift + CGFloat(d + 1) * RichStyle.indent - 6
@@ -858,10 +867,12 @@ final class RichLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         var loc = location
         // 列表不从 1 开始时（5. 五），第一项上记着起始编号
         if let start = storage.attribute(DMKey.start, at: location, effectiveRange: nil) as? Int { return start }
+        let inDetails = storage.attribute(DMKey.inDetails, at: location, effectiveRange: nil) != nil
         while loc > 0 {
             let prev = ns.paragraphRange(for: NSRange(location: loc - 1, length: 0))
             loc = prev.location
             let a = storage.attributes(at: prev.location, effectiveRange: nil)
+            if (a[DMKey.inDetails] != nil) != inDetails { return n }   // 折叠块里外的列表各数各的
             if a[DMKey.listCode] != nil { continue }   // 列表项里的代码块不打断编号
             switch RichBridge.kind(of: a) {
             case .ordered(let d) where d == depth:

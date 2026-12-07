@@ -541,6 +541,9 @@ final class RichTextView: NSTextView {
             }
         }
         let newQuoteID = UUID().uuidString
+        // 整批改完再让排版处理一次：逐段处理时每段都会整篇检查一遍收起的内容，选几千段要等好几秒
+        storage.beginEditing()
+        batchingEdits = true
         for p in paragraphs.reversed() {
             let a = storage.attributes(at: p.location, effectiveRange: nil)
             let old = RichBridge.kind(of: a)
@@ -555,6 +558,9 @@ final class RichTextView: NSTextView {
             // 光标在段首时，段首新插入的待办方框也算在光标前面（输入的文字在方框之后）
             if p.location < selection.location || (delta > 0 && p.location == selection.location) { shift += delta }
         }
+        storage.endEditing()
+        batchingEdits = false
+        if batchedChange { batchedChange = false; didChangeText() }
         let length = (string as NSString).length
         setSelectedRange(NSRange(location: max(0, min(selection.location + shift, length)),
                                  length: max(0, min(selection.length, length - min(selection.location + shift, length)))))
@@ -1239,7 +1245,12 @@ final class RichTextView: NSTextView {
         return true
     }
 
+    /// 整批改样式时先不通知“文字变了”，改完再通知一次（排版这时还没跟上，查找框等收到通知会按新长度去改高亮）
+    private var batchingEdits = false
+    private var batchedChange = false
+
     override func didChangeText() {
+        if batchingEdits { batchedChange = true; return }
         super.didChangeText()
         rawNewlineAt = nil
         updateCopyButton(at: nil)   // 打字后代码块的位置可能变了

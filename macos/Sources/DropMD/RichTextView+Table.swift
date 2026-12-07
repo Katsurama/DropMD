@@ -300,6 +300,7 @@ extension RichTextView {
         var i = range.location
         while i < NSMaxRange(range) {
             let para = paragraphRange(at: i)
+            if let b = tableBlock(at: i), b.startingRow > 0 { break }   // 只看第一行，大表格不用每次移动鼠标都走完整张表
             if let b = tableBlock(at: i), b.startingRow == 0, cells[b.startingColumn] == nil {
                 let g = lm.glyphRange(forCharacterRange: para, actualCharacterRange: nil)
                 cells[b.startingColumn] = (b, lm.boundsRect(for: b, glyphRange: g))
@@ -310,19 +311,23 @@ extension RichTextView {
         guard columns.count > 1, columns == Array(0..<columns.count), let first = cells[0], let last = cells[columns.count - 1] else { return nil }
         for c in 0..<columns.count - 1 {
             let x = cells[c]!.rect.maxX + origin.x
-            if abs(point.x - x) <= 5 {
+            // 没按百分比记列宽的表格（如贴进来的网页表格）不能拖
+            let pair = cells[c]!.block.value(for: .width) + cells[c + 1]!.block.value(for: .width)
+            let percent = [cells[c]!.block, cells[c + 1]!.block].allSatisfy { $0.valueType(for: .width) == .percentageValueType && $0.value(for: .width) > 0 }
+            if abs(point.x - x) <= 5, percent {
                 return ColumnDrag(range: range, column: c, left: cells[c]!.rect.minX + origin.x,
                                   width: last.rect.maxX - first.rect.minX,
-                                  pair: cells[c]!.block.value(for: .width) + cells[c + 1]!.block.value(for: .width))
+                                  pair: pair)
             }
         }
         return nil
     }
 
-    /// 拖到 x：交界左右两列重新分这两列合计的宽度（每列至少 8%）。只改显示，Markdown 不记列宽
+    /// 拖到 x：交界左右两列重新分这两列合计的宽度（每列至少 8%，两列合计不到 32% 时各至少四分之一）。只改显示，Markdown 不记列宽
     private func dragColumn(_ drag: ColumnDrag, to x: CGFloat) {
         guard let storage = textStorage, NSMaxRange(drag.range) <= storage.length, drag.width > 0 else { return }
-        let leftPct = min(max((x - drag.left) / drag.width * 100, 8), drag.pair - 8)
+        let minPct = min(8, drag.pair / 4)
+        let leftPct = min(max((x - drag.left) / drag.width * 100, minPct), drag.pair - minPct)
         var i = drag.range.location
         while i < NSMaxRange(drag.range) {
             let para = paragraphRange(at: i)

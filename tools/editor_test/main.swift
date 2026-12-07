@@ -3423,6 +3423,43 @@ do {
         check("末尾 \\$ 的公式贴进表格", "\(md(dollar).contains("| 1$100\\$$ | 2 |"))", "true")
         board.releaseGlobally()
     }
+    // 折叠块里的有序列表和块外紧跟的列表各数各的
+    do {
+        let tv = makeView("<details>\n<summary>S</summary>\n\n1. a\n2. b\n\n</details>\n\n1. c\n")
+        let lm = tv.layoutManager as! RichLayoutManager
+        let at = (tv.string as NSString).range(of: "c").location
+        check("折叠块外的有序列表从 1 数起", "\(lm.number(at: at, depth: 0, in: tv.textStorage!))", "1")
+        let inside = (tv.string as NSString).range(of: "b").location
+        check("折叠块里的有序列表照常数", "\(lm.number(at: inside, depth: 0, in: tv.textStorage!))", "2")
+    }
+    // 选很多段一起改样式：整批改，结果和逐段改一样，撤销一次全部回去
+    do {
+        let host = UndoHost()
+        let src = (1...30).map { "第\($0)段\n" }.joined(separator: "\n")
+        let tv = makeView(src); tv.delegate = host
+        tv.setSelectedRange(NSRange(location: 0, length: (tv.string as NSString).length))
+        step(host) { tv.setKind(.bullet(0)) }
+        check("整批改成列表", md(tv), (1...30).map { "- 第\($0)段\n" }.joined())
+        host.um.undo()
+        check("整批改样式后撤销", md(tv), src)
+    }
+    // 整批改成待办（段首要插方框）时，改完才通知一次“文字变了”：查找框等在通知里按整篇长度重画高亮，不会越界
+    do {
+        final class Watcher: NSObject, NSTextViewDelegate {
+            var calls = 0
+            func textDidChange(_ n: Notification) {
+                calls += 1
+                let tv = n.object as! NSTextView
+                tv.layoutManager!.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: (tv.string as NSString).length))
+            }
+        }
+        let w = Watcher()
+        let tv = makeView("foo\n\nbar\n\nbaz\n"); tv.delegate = w
+        tv.setSelectedRange(NSRange(location: 0, length: (tv.string as NSString).length))
+        tv.setKind(.task(0, false))
+        check("整批改成待办", md(tv), "- [ ] foo\n- [ ] bar\n- [ ] baz\n")
+        check("整批改样式只通知一次", "\(w.calls)", "1")
+    }
 print(failures == 0 ? "全部通过" : "失败 \(failures) 项")
     if failures > 0 { exit(1) }
 }
