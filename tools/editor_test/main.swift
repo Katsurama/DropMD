@@ -626,6 +626,22 @@ MainActor.assumeIsolated {
         board.releaseGlobally()
         check("粘贴富文本", md(tv), "见[链接](https://example.com)。\n\n- 列表一\n  - 子项\n\n1. 第一步\n\n1\t张三\n")
     }
+    // 复制代码块、引用块贴在原块紧下面：是另一块，不和原块并成一块
+    for (label, src, want) in [
+        ("代码块", "```\ncode\n```\n\nend\n", "```\ncode\n```\n\n```\ncode\n```\n\nend\n"),
+        ("引用块", "> 引用\n\nend\n", "> 引用\n\n> 引用\n\nend\n"),
+    ] {
+        let tv = makeView(src)
+        let ns = tv.string as NSString
+        let board = NSPasteboard(name: NSPasteboard.Name("DropMDTest5-\(ProcessInfo.processInfo.processIdentifier)"))
+        board.clearContents()
+        tv.setSelectedRange(NSRange(location: 0, length: ns.range(of: "end").location))
+        _ = tv.writeSelection(to: board, types: tv.writablePasteboardTypes)
+        tv.setSelectedRange(NSRange(location: ns.range(of: "end").location, length: 0))
+        _ = tv.readSelection(from: board)
+        board.releaseGlobally()
+        check("粘贴在原\(label)旁边", md(tv), want)
+    }
     // 从网页、Word 粘贴：RTF 里丢掉的中文斜体和标题，从同时放在剪贴板里的 HTML 补回来
     do {
         @MainActor func paste(rtf text: String, html: String, into src: String = "\n", at location: Int = 0) -> String {

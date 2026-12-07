@@ -229,7 +229,9 @@ enum MarkdownCodec {
                 i += 1
                 continue
             }
-            if line.contains("|"), i + 1 < lines.count, isTableDelimiter(lines[i + 1]) {
+            // 表头和分隔行列数相同才是表格（否则是 --- 二级标题）
+            if line.contains("|"), i + 1 < lines.count, isTableDelimiter(lines[i + 1]),
+               splitRow(line).count == splitRow(lines[i + 1]).count {
                 indents = []
                 var rows = [splitRow(line)]
                 let align = splitRow(lines[i + 1]).map { cell -> String in
@@ -242,7 +244,8 @@ enum MarkdownCodec {
                     }
                 }
                 i += 2
-                while i < lines.count && lines[i].contains("|") && !isBlank(lines[i]) {
+                while i < lines.count && lines[i].contains("|") && !isBlank(lines[i])
+                        && groups(headingPattern, lines[i]) == nil {   // 紧跟的 # 标题另起一块
                     rows.append(splitRow(lines[i]))
                     i += 1
                 }
@@ -402,7 +405,8 @@ enum MarkdownCodec {
             }
 
             // 多行脚注（[^1]: 后面有缩进的续行或续段）：原样保存
-            if indents.isEmpty, groups(footnotePattern, line) != nil {
+            // 列表后空一行顶格写的脚注不属于列表
+            if indents.isEmpty || leadingWidth(line) == 0, groups(footnotePattern, line) != nil {
                 var j = i + 1, end = i + 1, multi = false
                 while j < lines.count {
                     if isBlank(lines[j]) {
@@ -418,6 +422,7 @@ enum MarkdownCodec {
                     end = j
                 }
                 if multi {
+                    indents = []
                     blocks.append(.raw(lines[i..<end].joined(separator: "\n")))
                     i = end
                     continue
@@ -450,19 +455,28 @@ enum MarkdownCodec {
             }
             // 行尾两个空格或反斜杠是强制换行，按 <br> 读入；其他换行在正文里原样保留（中文常这样分行），标题里合并为空格
             let soft = kind == .body ? "\n" : " "
+            // 强制换行先放占位记号，解析后再看它落在哪：行内代码、原样文字里恢复原来的换行，其他地方才是 <br>
+            let slashBreak = "\u{E000}", spaceBreak = "\u{E001}"
             var text = ""
             for (k, part) in parts.enumerated() {
                 var t = part.trimmingCharacters(in: .whitespaces)
                 if k == parts.count - 1 { text += t; break }
-                // 行尾单数个反斜杠才是换行；双数个是转义后的普通反斜杠（如 C:\\）
-                if t.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 {
+                // 行尾单数个反斜杠才是换行；双数个是转义后的普通反斜杠（如 C:\\）。反斜杠后面还有空格时它是普通字符
+                if !part.hasSuffix(" "), t.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 {
                     t.removeLast()
-                    text += t + "<br>"
+                    text += t + slashBreak
                 } else {
-                    text += t + (part.hasSuffix("  ") ? "<br>" : soft)
+                    text += t + (part.hasSuffix("  ") ? spaceBreak : soft)
                 }
             }
-            blocks.append(.line(MDLine(kind: kind, runs: parseInline(text))))
+            let runs = parseInline(text).map { run -> MDRun in
+                var r = run
+                r.text = r.code || r.literal
+                    ? r.text.replacingOccurrences(of: slashBreak, with: "\\" + soft).replacingOccurrences(of: spaceBreak, with: soft)
+                    : r.text.replacingOccurrences(of: slashBreak, with: "\u{2028}").replacingOccurrences(of: spaceBreak, with: "\u{2028}")
+                return r
+            }
+            blocks.append(.line(MDLine(kind: kind, runs: runs)))
         }
         closeGroup()
         // 只在一串有序列表的第一项上记编号，且不是 1 时才记

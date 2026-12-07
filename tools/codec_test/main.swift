@@ -284,5 +284,26 @@ checkKeep("引用分隔保存：两段引用合并并修改", "> a\n\n> b\n", ">
 checkKeep("引用分隔保存：一段引用拆成两段", "> a\n> b\n", "> a\n\n> b\n") {
     if case .line(var l) = $0[1] { l.quoteStart = true; $0[1] = .line(l) }
 }
+// 空的链接文字：整段原样保留，网址不丢
+check("空链接文字", "看 [](https://example.com) 这里\n")
+check("空格链接文字", "看 [ ](https://example.com) 这里\n")
+// 强制换行：行尾反斜杠后有空格时反斜杠是普通字符；行内代码里的换行不变成 <br>
+check("反斜杠后两个空格换行", "C:\\  \n下一行\n", "C:\\\\<br>下一行\n")
+check("行内代码里的换行", "`foo\\\nbar`\n")
+// 表格：紧跟的标题另起一块；--- 上面一行带 | 但列数不同时是二级标题
+check("表格后紧跟标题", "| A | B |\n| --- | --- |\n| 1 | 2 |\n## 小节 A | B\n", "| A | B |\n| --- | --- |\n| 1 | 2 |\n\n## 小节 A | B\n")
+check("带竖线的二级标题", "甲 | 乙\n---\n", "## 甲 | 乙\n")
+// 强制换行：没配对的反引号、转义的反引号、[[…]] 不算行内代码
+check("没配对的反引号后的强制换行", "a ` b  \nc\n", "a ` b<br>c\n")
+check("转义反引号后的强制换行", "\\`foo  \nbar\n", "\\`foo<br>bar\n")
+check("双反引号没配对后的强制换行", "`` note `ok`  \nnext\n", "\\`\\` note `ok`<br>next\n")
+check("双链里的反引号后的强制换行", "[[a`b]]  \nnext\n", "[[a`b]]<br>next\n")
+check("转义反引号后的行内代码里换行", "\\` `foo\\\nbar`\n")
+// 表格行开头是图片、公式、数字加点时仍是表格的一行
+check("表格行以图片开头", "Icon | Name\n--- | ---\n<img src=\"a.png\"> | Logo\n", "| Icon | Name |\n| --- | --- |\n| <img src=\"a.png\"> | Logo |\n")
+check("表格行以公式开头", "F | M\n--- | ---\n$$E=mc^2$$ | Energy\n", "| F | M |\n| --- | --- |\n| $$E=mc^2$$ | Energy |\n")
+check("表格行以数字加点开头", "Step | Action\n--- | ---\n2. Beta | Do B\n", "| Step | Action |\n| --- | --- |\n| 2\\. Beta | Do B |\n")
+// 列表后面的多段脚注
+check("列表后的多段脚注", "- 项\n\n[^1]: 第一段\n\n    第二段\n")
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

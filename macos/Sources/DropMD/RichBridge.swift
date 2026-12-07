@@ -595,9 +595,9 @@ enum RichBridge {
         let s = NSMutableAttributedString(attributedString: source)
         let whole = NSRange(location: 0, length: s.length)
         // 行内 HTML 换新编号：保存时同一编号只写一次，粘贴出的副本用旧编号会被当成重复丢掉。
-        // 展示型 HTML 块同理：贴在原块旁边时会被当成同一块
+        // 展示型 HTML 块、代码块同理：贴在原块旁边时会被当成同一块
         var freshIDs: [String: String] = [:]
-        for key in [DMKey.htmlInlineID, DMKey.htmlBlockID] {
+        for key in [DMKey.htmlInlineID, DMKey.htmlBlockID, DMKey.codeBlock] {
             s.enumerateAttribute(key, in: whole) { value, range, _ in
                 guard let old = value as? String else { return }
                 let new = freshIDs[old] ?? UUID().uuidString

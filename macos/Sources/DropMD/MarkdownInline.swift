@@ -162,6 +162,12 @@ private struct InlineParser {
             // 链接
             if ch == "[", let m = linkAt(i, hi) {
                 flush()
+                // 链接文字为空或只有空格：显示不出链接，原样当文字，网址不丢
+                if c[m.labelLo..<m.labelHi].allSatisfy(\.isWhitespace) {
+                    out.append(st.literal(String(c[i..<m.end])))
+                    i = m.end
+                    continue
+                }
                 var inner = st
                 inner.link = m.url
                 inner.title = m.title
