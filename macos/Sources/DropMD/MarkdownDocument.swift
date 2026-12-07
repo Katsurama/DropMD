@@ -46,6 +46,17 @@ struct MarkdownDocument: FileDocument {
         text.data(using: encoding).map { bom + $0 } ?? Data(text.utf8)
     }
 
+    /// 不经文档窗口直接改写文件：替身写到它指向的文件；用系统替换保留访达标签、权限等属性
+    static func write(_ data: Data, over url: URL) throws {
+        let fm = FileManager.default
+        let target = url.resolvingSymlinksInPath()
+        let dir = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: target, create: true)
+        defer { try? fm.removeItem(at: dir) }
+        let temp = dir.appendingPathComponent(target.lastPathComponent)
+        try data.write(to: temp)
+        _ = try fm.replaceItemAt(target, withItemAt: temp)
+    }
+
     /// 快速查看用：只是看一眼，识别不出也尽量显示
     static func decode(_ data: Data) -> String {
         detect(data)?.text ?? String(decoding: data, as: UTF8.self)

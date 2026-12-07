@@ -36,7 +36,7 @@ enum AppUpdateInstaller {
     }
 
     /// 启动一个后台脚本：等进程 pid 退出后，用 staged 替换 app，再重新打开。
-    /// 2 分钟内退出才重新打开（用户取消退出、稍后再退出时，只替换不打开）。
+    /// 2 分钟内没退出（如用户取消了退出）就放弃这次更新：删掉 staged，不替换。
     /// 替换失败时恢复旧版本。
     @discardableResult
     static func replaceAfterExit(pid: Int32, app: URL, staged: URL, relaunch: Bool) throws -> Process {

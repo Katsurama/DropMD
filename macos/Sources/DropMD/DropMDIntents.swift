@@ -79,7 +79,7 @@ struct AppendToMarkdownFileIntent: AppIntent {
             var doc = rawData.isEmpty ? MarkdownDocument(text: "") : try MarkdownDocument(data: rawData)
             doc.text = append(addition, to: doc.text)
             let outData = doc.data()
-            try outData.write(to: url, options: .atomic)
+            try MarkdownDocument.write(outData, over: url)
             let name = url.lastPathComponent
             return .result(value: IntentFile(data: outData, filename: name, type: .markdownText))
         }

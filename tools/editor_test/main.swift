@@ -122,6 +122,18 @@ MainActor.assumeIsolated {
         var damaged = Data(String(repeating: "中文内容第二行，", count: 20).utf8)
         damaged[30] = 0xFF
         check("损坏的 UTF-8 不打开", (try? MarkdownDocument(data: damaged)) == nil ? "不打开" : "打开了", "不打开")
+        // 直接改写文件（快捷指令追加）：替身写到真文件，替身和访达标签都还在
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("write-\(UUID().uuidString)")
+        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let real = dir.appendingPathComponent("real.md"), link = dir.appendingPathComponent("link.md")
+        try! Data("old\n".utf8).write(to: real)
+        try! (real as NSURL).setResourceValue(["红色"], forKey: .tagNamesKey)
+        try! FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        try? MarkdownDocument.write(Data("new\n".utf8), over: link)
+        check("写替身：真文件改了", (try? String(contentsOf: real, encoding: .utf8)) ?? "", "new\n")
+        check("写替身：替身还在", (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil ? "没了" : "在", "在")
+        check("写替身：标签还在", "\((try? URL(fileURLWithPath: real.path).resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? [])", "[\"红色\"]")
+        try? FileManager.default.removeItem(at: dir)
         check("UTF-32 小端带 BOM 不当成 UTF-16", MarkdownDocument.decode(Data([0xFF, 0xFE, 0, 0, 0x48, 0, 0, 0, 0x69, 0, 0, 0])), "Hi")
         check("损坏的 UTF-8 快速查看能看", MarkdownDocument.decode(damaged).contains("第二行") ? "能看" : "乱码", "能看")
         check("正常 GB18030 不算损坏", (try? MarkdownDocument(data: String(repeating: "中文内容第二行，", count: 20).data(using: gb)!).text.hasPrefix("中文")) == true ? "能开" : "打不开", "能开")
