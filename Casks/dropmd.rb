@@ -1,6 +1,6 @@
 cask "dropmd" do
-  version "1.1.1"
-  sha256 "2c4368224fae58d00ed67760c3f84b04b29b36fcac4df2aaa09493fb5c4ec941"
+  version "1.1.2"
+  sha256 "c6171038c474e3c90bf982656ad36bdeef3999b44c8939dc7a73f612e8a1558f"
 
   url "https://github.com/Katsurama/DropMD/releases/download/v#{version}/DropMD-macOS-AppleSilicon.dmg"
   name "DropMD"
