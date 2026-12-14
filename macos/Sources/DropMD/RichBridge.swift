@@ -921,7 +921,7 @@ enum RichBridge {
             if (a[.font] as? NSFont)?.familyName == "Apple Color Emoji" { emojiRuns.append(out.count) }
             out.append(makeRun(text: text, attributes: a))
         }
-        MarkdownCodec.applyEmojiBold(&out, emoji: Set(emojiRuns))
+        out = MarkdownCodec.emojiBold(out, fontEmoji: Set(emojiRuns))
         // 原样写着 [!NOTE] 的一行字（引用中间那行）不是提示框标题：和读入时一样拆成两段，保存时不另起一段引用
         if !calloutDone, out.count == 1, out[0].literal, MDCallout(header: out[0].text) != nil {
             var rest = out[0]

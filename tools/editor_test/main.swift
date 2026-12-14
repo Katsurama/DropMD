@@ -4150,6 +4150,21 @@ do {
         check("AI：待办里返回待办写法", md(rewrite("- [ ] Buy milk\n", "Buy milk", "- [ ] Buy oat milk")), "- [ ] Buy oat milk\n")
         let task = makeView("- [ ] Buy milk\n")
         check("AI：选到待办方框不送方框", task.aiMarkdown(for: NSRange(location: 0, length: 5)), "Buy")
+        // 两头的空格、段首的段内换行不送也不换；三击选中整段（带换行）也按一段里的字；格子里放不下的内容当文字
+        check("AI：选区两头的空格留着", md(rewrite("Buy milk today\n", " milk ", nil)), "Buy milk today\n")
+        check("AI：标题段首的段内换行留着", md(rewrite("## <br>标题\n", "\u{2028}标题", nil)), "## <br>标题\n")
+        check("AI：列表段首的段内换行留着", md(rewrite("- <br>项目\n", "\u{2028}项目", nil)), "- <br>项目\n")
+        let h3 = rewrite("# Title\n\nBody\n", "Title\n", "New title")
+        check("AI：三击选中标题换字", md(h3), "# New title\n\nBody\n")
+        check("AI：三击选中标题换的字还是标题字号", "\(font(h3, "New").pointSize > font(h3, "Body").pointSize)", "true")
+        check("AI：三击选中表头格原样返回", md(rewrite(table, "Name\n", nil)), table)
+        check("AI：三击选中表头格换字", md(rewrite(table, "Name\n", "Title")), "| Title | Bio |\n| --- | --- |\n| Alice | engineer |\n")
+        check("AI：格子里返回分隔线", md(rewrite(table, "engineer", "---")), "| Name | Bio |\n| --- | --- |\n| Alice | \\--- |\n")
+        let task2 = makeView("- [ ] Buy milk\n")
+        task2.replaceSelection(NSRange(location: 0, length: 5), withAIMarkdown: "Buy\n\nOat", baseURL: nil)
+        check("AI：连方框选中、返回两段，方框留着", "\(task2.string.hasPrefix("☐ "))", "true")
+        let summary = makeView("<details>\n<summary>Old title</summary>\n\nBody\n</details>\n")
+        check("AI：折叠块标题的字不带粗体送出", summary.aiMarkdown(for: (summary.string as NSString).range(of: "Old")), "Old")
     }
     // 译文替换：选区带着段末换行、提示框标题、表格几格、几个待办时，段落和格子都不并
     do {
@@ -4166,6 +4181,13 @@ do {
         let tasks = translate("- [ ] Buy milk\n- [ ] Walk dog\n", { ($0 as NSString).range(of: "Buy milk\n☐ Walk dog") }, "买牛奶\n遛狗")
         check("译文：两个待办", md(tasks), "- [ ] 买牛奶\n- [ ] 遛狗\n")
         check("译文：两个待办的方框都在", tasks.string, "☐ 买牛奶\n☐ 遛狗\n")
+        // 代码多出的行另起一行；HTML 块照原样；译文丢了分隔线那行时照样对上；只选到下一个待办的方框时不往方框后面加字
+        check("译文：代码多出的行另起一行", md(translate("```swift\nlet a = 1\n```\n", { ($0 as NSString).range(of: "let a = 1") }, "line1\nline2")), "```swift\nline1\nline2\n```\n")
+        let all = { (s: String) in NSRange(location: 0, length: (s as NSString).length - 1) }
+        check("译文：HTML 块照原样", md(translate("First\n\n<div align=\"center\">Hello</div>\n\nSecond\n", all, "第一\n你好\n第二")),
+              "第一\n\n<div align=\"center\">Hello</div>\n\n第二\n")
+        check("译文：丢了分隔线那行", md(translate("First\n\n---\n\nSecond\n", all, "第一\n第二")), "第一\n\n---\n\n第二\n")
+        check("译文：只选到下一个待办的方框", md(translate("- [ ] First\n- [ ] Second\n", { _ in NSRange(location: 2, length: 7) }, "第一\n框")), "- [ ] 第一\n- [ ] Second\n")
     }
     // 文档属性：顶格的注释、中文键、带引号的键都留着
     do {
@@ -4174,6 +4196,10 @@ do {
               "---\ntitle: \"New\"\n# Keep this comment\nauthor: Alice\ntags:\n  - \"b\"\n# Trailing comment\ndate: 2026-12-14\nsummary: \"Sum\"\n---")
         check("文档属性：中文键、带引号的键", SiriAIManager.mergedYAMLFrontMatter(generated, into: "---\ntitle: 旧标题\n作者: 张三\n\"custom key\": 42\n---"),
               "---\ntitle: \"New\"\n作者: 张三\n\"custom key\": 42\ndate: 2026-12-14\ntags:\n  - \"b\"\nsummary: \"Sum\"\n---")
+        check("文档属性：注释夹在键和它的值中间", SiriAIManager.mergedYAMLFrontMatter(generated, into: "---\ntags:\n# temp tags\n  - old1\n  - old2\nauthor: Alice\n---"),
+              "---\ntags:\n  - \"b\"\nauthor: Alice\ntitle: \"New\"\ndate: 2026-12-14\nsummary: \"Sum\"\n---")
+        check("文档属性：og:title、c#、-flag 这种键", SiriAIManager.mergedYAMLFrontMatter(generated, into: "---\ntitle: Old\nog:title: \"Keep me\"\nc#: true\n-flag: 1\n---"),
+              "---\ntitle: \"New\"\nog:title: \"Keep me\"\nc#: true\n-flag: 1\ndate: 2026-12-14\ntags:\n  - \"b\"\nsummary: \"Sum\"\n---")
     }
     // 提示框标题前的分段：打字换掉整段、输入法拼字、连着表格一起删，都留着
     do {
@@ -4200,12 +4226,19 @@ do {
     }
     // 表情在粗体边上、两段粗体中间：改别的段落时照原文
     for doc in ["🔄**重点**\n\n正文\n", "**重点**🔄\n\n正文\n", "- 🔥**Fast**\n\n正文\n", "[🔄](https://x.com)**b**\n\n正文\n",
-                "**a**🔄**b**\n\n正文\n", "**🔄重点**\n\n正文\n", "**a🔄*🔄*b** c\n\n正文\n"] {
+                "**a**🔄**b**\n\n正文\n", "**🔄重点**\n\n正文\n", "**a🔄*🔄*b** c\n\n正文\n", "**❤重点**\n\n正文\n", "**✔ Done**\n\n正文\n"] {
         let tv = makeView(doc)
         tv.setSelectedRange(NSRange(location: NSMaxRange((tv.string as NSString).range(of: "正文")), length: 0))
         type(tv, "X")
         check("表情粗体：改别处不动 \(doc.prefix(12).debugDescription)", MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: doc),
               doc.replacingOccurrences(of: "正文", with: "正文X"))
+    }
+    // 软换行后面按段内换行：存成 甲<br>乙，不在行首写 <br>
+    do {
+        let tv = makeView("甲\n乙\n")
+        tv.setSelectedRange(NSRange(location: 2, length: 0))
+        tv.insertText("\u{2028}", replacementRange: NSRange(location: NSNotFound, length: 0))
+        check("软换行后面加段内换行", md(tv), "甲<br>乙\n")
     }
     // 两个段内换行中间按回车：只换掉一个，上一段留着那个空行
     do {

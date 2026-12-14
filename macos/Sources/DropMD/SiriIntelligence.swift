@@ -597,16 +597,26 @@ enum SiriAIManager {
 
     /// 已有 YAML 时只换生成的那几项（原来有 date 就留着原来的），作者、别名等其余各项和注释原样保留、位置不变
     static func mergedYAMLFrontMatter(_ generated: String, into existing: String) -> String {
-        // 按顶格的“键:”（可以是中文、带引号）分组，缩进行、顶格的 “- ” 列表项和空行跟着前一个键；
-        // 顶格的注释自成一组，不跟着前一个键被换掉
+        // 按顶格的“键:”（可以是中文、带引号、og:title 这种带冒号的）分组，缩进行、顶格的 “- ” 列表项和空行跟着前一个键；
+        // 顶格的注释自成一组，不跟着前一个键被换掉；注释后面还是前一个键的值（缩进行）时，注释算在这个键里
         func groups(_ lines: ArraySlice<String>) -> [(key: String?, lines: [String])] {
             var out: [(key: String?, lines: [String])] = []
+            var comments: [String] = []
             for line in lines {
-                if line.hasPrefix("#") { out.append((nil, [line])); continue }
-                let key = line.range(of: #"^(?:"[^"]*"|'[^']*'|[^\s#'"-][^:#]*?)[ \t]*:(?=[ \t]|$)"#, options: .regularExpression)
+                if line.hasPrefix("#") || (!comments.isEmpty && line.trimmingCharacters(in: .whitespaces).isEmpty) { comments.append(line); continue }
+                let key = line.range(of: #"^(?:"[^"]*"|'[^']*'|(?![-?:]([ \t]|$))[^\s#'"].*?)[ \t]*:(?=[ \t]|$)"#, options: .regularExpression)
                     .map { String(line[$0].dropLast()).trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
-                if let key { out.append((key, [line])) } else if out.isEmpty { out.append((nil, [line])) } else { out[out.count - 1].lines.append(line) }
+                if let key {
+                    if !comments.isEmpty { out.append((nil, comments)) }
+                    out.append((key, [line]))
+                } else if out.isEmpty {
+                    out.append((nil, comments + [line]))
+                } else {
+                    out[out.count - 1].lines += comments + [line]
+                }
+                comments = []
             }
+            if !comments.isEmpty { out.append((nil, comments)) }
             return out
         }
         let new = generated.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")

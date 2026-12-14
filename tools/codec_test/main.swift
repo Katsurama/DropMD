@@ -389,6 +389,22 @@ do {
     let parsed = MarkdownCodec.parse(MarkdownCodec.serialize([body("甲"), .line(MDLine(kind: .body, runs: [MDRun(text: "丙\u{2028}| a | b |\u{2028}| --- | --- |")]))], breaks: "  "))
     if parsed.count == 2 { print("ok   硬换行：表格分隔行不会读成表格") } else { failures += 1; print("FAIL 硬换行：表格分隔行读成了 \(parsed)") }
 }
+// 原文硬换行的写法：```foo``` 开头的行内代码、缩进 4 格的 ```、空格组成的空行后的缩进代码、行内代码里的 <br> 都看对
+for (name, doc, want) in [("```foo``` 开头的行内代码不是围栏", "```foo``` is code\n\n甲\\\n乙\n", "\\"),
+                          ("缩进 4 格的 ``` 是代码不是围栏", "Example:\n\n    ```\n    code\n\n甲\\\n乙\n", "\\"),
+                          ("围栏里缩进 4 格的 ``` 不算结束", "```md\n    ```\na \\\nb \\\n```\n\n甲<br>乙\n", "<br>"),
+                          ("只有空格的空行后是缩进代码", "Run:\n  \n    cmd \\\n      --a \\\n      --b\n\n甲<br>乙\n", "<br>"),
+                          ("行内代码里的 <br> 不算", "Use `<br>` for breaks.\n\n甲\\\n乙\n", "\\")] {
+    let got = MarkdownCodec.hardBreakStyle(doc)
+    if got == want { print("ok   硬换行写法：\(name)") } else { failures += 1; print("FAIL 硬换行写法：\(name) \(got.debugDescription)") }
+}
+if MarkdownCodec.usesParenOrdered("```foo``` is code\n\n1) First\n2) Second\n") { print("ok   1) 编号：```foo``` 开头的行内代码不挡住") } else { failures += 1; print("FAIL 1) 编号：```foo``` 开头的行内代码挡住了") }
+checkKeep("缩进代码块第一行是 ~~~：改字后还是缩进写法", "Example:\n\n    ~~~hello\n    world\n", "Example:\n\n    ~~~helloX\n    world\n") { editCode(&$0, 1) }
+// 软换行后紧跟段内换行：不在行首写 <br>（读回来是原样显示的 HTML）
+for (br, want) in [("<br>", "a<br>b\n"), ("\\", "a\\\nb\n"), ("  ", "a  \nb\n")] {
+    let got = MarkdownCodec.serialize([body("a\n\u{2028}b")], breaks: br)
+    if got == want { print("ok   软换行后的段内换行 \(br.debugDescription)") } else { failures += 1; print("FAIL 软换行后的段内换行 \(br.debugDescription): \(got.debugDescription)") }
+}
 // 提取待办插在选区所在整块之后：表格、段落、代码块里的空行不算结束
 func checkBlockEnd(_ name: String, _ text: String, after needle: String, _ expected: Int) {
     let at = (text as NSString).range(of: needle)

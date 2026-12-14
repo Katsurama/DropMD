@@ -99,14 +99,15 @@ extension MarkdownCodec {
             return text.components(separatedBy: "\n").map { $0.hasPrefix(newIndent) ? oldIndent + $0.dropFirst(newIndent.count) : $0 }.joined(separator: "\n")
         }
         if case .code(let lang, let lines, nil) = block, let first = oldLines.first, !lines.isEmpty, lines != [""] {
+            // 缩进写的代码块（第一行可能就是 ~~~）：首尾不能是空行（读的时候会去掉）
+            let blank = { (l: String) in l.trimmingCharacters(in: .whitespaces).isEmpty }
+            if first.hasPrefix("    ") || first.hasPrefix("\t") {
+                guard lang.isEmpty, !blank(lines[0]), !blank(lines[lines.count - 1]) else { return text }
+                return lines.map { $0.isEmpty ? "" : "    " + $0 }.joined(separator: "\n")
+            }
             if first.trimmingCharacters(in: .whitespaces).hasPrefix("~~~") {
                 let fence = String(repeating: "~", count: max(3, (lines.map { longestRun(of: "~", in: $0) }.max() ?? 0) + 1))
                 return fence + lang + "\n" + lines.joined(separator: "\n") + "\n" + fence
-            }
-            // 缩进写的代码块：首尾不能是空行（读的时候会去掉）
-            let blank = { (l: String) in l.trimmingCharacters(in: .whitespaces).isEmpty }
-            if first.hasPrefix("    ") || first.hasPrefix("\t"), lang.isEmpty, !blank(lines[0]), !blank(lines[lines.count - 1]) {
-                return lines.map { $0.isEmpty ? "" : "    " + $0 }.joined(separator: "\n")
             }
             return text
         }
@@ -126,7 +127,8 @@ extension MarkdownCodec {
         for (i, line) in lines.enumerated() {
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.isEmpty || t.hasPrefix("|") { continue }   // 表格里只能写 <br>，不算
-            html += brTag.numberOfMatches(in: line, range: NSRange(location: 0, length: (line as NSString).length))
+            let prose = line.replacingOccurrences(of: #"`+[^`]*`+"#, with: "", options: .regularExpression)   // 行内代码里的 <br> 不算
+            html += brTag.numberOfMatches(in: prose, range: NSRange(location: 0, length: (prose as NSString).length))
             guard i + 1 < lines.count, !lines[i + 1].trimmingCharacters(in: .whitespaces).isEmpty else { continue }
             if line.hasSuffix("  ") { spaces += 1 } else if line.hasSuffix("\\"), !line.hasSuffix("\\\\") { slash += 1 }
         }
@@ -144,21 +146,24 @@ extension MarkdownCodec {
         for raw in base.components(separatedBy: "\n") {
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             let t = line.trimmingCharacters(in: .whitespaces)
-            let previousBlank = out.last?.isEmpty ?? true
+            let previousBlank = out.last?.trimmingCharacters(in: .whitespaces).isEmpty ?? true
+            let deep = line.hasPrefix("    ") || line.hasPrefix("\t")   // 缩进 4 格：不是围栏，空行后是缩进代码
             if let f = fence {
-                if t.count >= f.count, t.allSatisfy({ $0 == f.mark }) { fence = nil }
+                if !deep, t.count >= f.count, t.allSatisfy({ $0 == f.mark }) { fence = nil }
                 out.append("")
                 continue
             }
-            if let c = t.first, c == "`" || c == "~", t.prefix(while: { $0 == c }).count >= 3 {
-                fence = (c, t.prefix(while: { $0 == c }).count)
-                out.append("")
-                continue
-            }
-            if line.hasPrefix("    ") || line.hasPrefix("\t") {
+            if deep {
                 indented = indented || previousBlank
             } else if !t.isEmpty {
                 indented = false
+            }
+            // ```foo``` 开头的一行是行内代码：反引号围栏后面不能再有反引号
+            if !deep, let c = t.first, c == "`" || c == "~", t.prefix(while: { $0 == c }).count >= 3,
+               c == "~" || !t.drop(while: { $0 == c }).contains("`") {
+                fence = (c, t.prefix(while: { $0 == c }).count)
+                out.append("")
+                continue
             }
             out.append(indented ? "" : line)
         }
@@ -388,40 +393,42 @@ extension MarkdownCodec {
         return runs
     }
 
-    /// 表情符号用表情字体显示，没有粗体：编辑器读回来时，前后最近的普通文字都是粗体才算粗体（emoji：表情片段的位置）
-    static func applyEmojiBold(_ runs: inout [MDRun], emoji: Set<Int>) {
-        for i in emoji.sorted() {
-            let before = runs[..<i].indices.last(where: { !emoji.contains($0) })
-            let after = runs[(i + 1)...].indices.first(where: { !emoji.contains($0) })
-            runs[i].bold = before.map { runs[$0].bold } == true && after.map { runs[$0].bold } == true
+    /// 表情符号、❤✔ 这类符号用的字体没有粗体：前后最近的普通文字都是粗体才算粗体。
+    /// 编辑器读回来的（fontEmoji：用了表情字体的片段）和原文解析出来的都这样算，比较时 **🔄重点**、**❤a** 这种没改过的写法不算改过。
+    /// shortcut: ☀–➿ 一段符号一律这样算，字体其实有粗体时改过的那段会写成不加粗；要精确时按实际显示的字体判断
+    static func emojiBold(_ runs: [MDRun], fontEmoji: Set<Int> = []) -> [MDRun] {
+        func isEmoji(_ c: Character) -> Bool {
+            c.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0 == "\u{FE0F}" || (0x2600...0x27BF).contains($0.value) }
         }
+        var out: [MDRun] = [], emoji: Set<Int> = []
+        for (i, r) in runs.enumerated() {
+            if fontEmoji.contains(i) { emoji.insert(out.count); out.append(r); continue }
+            guard !r.literal, r.image == nil, r.text.contains(where: isEmoji) else { out.append(r); continue }
+            var start = r.text.startIndex
+            while start < r.text.endIndex {
+                let e = isEmoji(r.text[start])
+                let end = r.text[start...].firstIndex(where: { isEmoji($0) != e }) ?? r.text.endIndex
+                var piece = r
+                piece.text = String(r.text[start..<end])
+                if e { emoji.insert(out.count) }
+                out.append(piece)
+                start = end
+            }
+        }
+        for i in emoji.sorted() {
+            let before = out[..<i].indices.last(where: { !emoji.contains($0) })
+            let after = out[(i + 1)...].indices.first(where: { !emoji.contains($0) })
+            out[i].bold = before.map { out[$0].bold } == true && after.map { out[$0].bold } == true
+        }
+        return out
     }
 
-    /// 原文的块照编辑器读回来的样子算表情的粗体，比较时 **🔄重点**、**a**🔄**b** 这种没改过的写法不算改过
+    /// 原文的块照编辑器读回来的样子算表情的粗体
     private static func emojiBoldLikeEditor(_ blocks: [MDBlock]) -> [MDBlock] {
-        func isEmoji(_ c: Character) -> Bool { c.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0 == "\u{FE0F}" } }
-        func fix(_ runs: [MDRun]) -> [MDRun] {
-            var out: [MDRun] = [], emoji: Set<Int> = []
-            for r in runs {
-                guard !r.literal, r.image == nil, r.text.contains(where: isEmoji) else { out.append(r); continue }
-                var start = r.text.startIndex
-                while start < r.text.endIndex {
-                    let e = isEmoji(r.text[start])
-                    let end = r.text[start...].firstIndex(where: { isEmoji($0) != e }) ?? r.text.endIndex
-                    var piece = r
-                    piece.text = String(r.text[start..<end])
-                    if e { emoji.insert(out.count) }
-                    out.append(piece)
-                    start = end
-                }
-            }
-            applyEmojiBold(&out, emoji: emoji)
-            return out
-        }
-        return blocks.map { b in
+        blocks.map { b in
             switch b {
-            case .line(var l): l.runs = fix(l.runs); return .line(l)
-            case .table(let rows, let align): return .table(rows.map { $0.map(fix) }, align: align)
+            case .line(var l): l.runs = emojiBold(l.runs); return .line(l)
+            case .table(let rows, let align): return .table(rows.map { $0.map { emojiBold($0) } }, align: align)
             case .details(let summary, let body, let open): return .details(summary: summary, body: emojiBoldLikeEditor(body), open: open)
             default: return b
             }
@@ -430,7 +437,8 @@ extension MarkdownCodec {
 
     /// 段内换行写成 style（行尾 \ 或两个空格再换行）；在行首、段末，或下一行会被读成列表、标题、表格分隔行等时，写成 <br>
     private static func hardBreaks(_ s: String, _ style: String) -> String {
-        let pieces = s.components(separatedBy: hardBreakMark)
+        // 换行后紧跟的段内换行：这一行已经断开，不再另起一行写 <br>（行首的 <br> 读回来是原样显示的 HTML）
+        let pieces = s.replacingOccurrences(of: "\n" + hardBreakMark, with: hardBreakMark).components(separatedBy: hardBreakMark)
         var out = pieces[0]
         for piece in pieces.dropFirst() {
             let next = String(piece.prefix { $0 != "\n" })
