@@ -124,7 +124,7 @@ extension EditorController {
             if r.selectionHasRichTokens(target.range) {
                 let a = NSAlert()
                 a.messageText = String(localized: "要用译文替换吗？")
-                a.informativeText = String(localized: "选中的内容里有链接、公式、图片或代码，译文是纯文字，替换后它们会变成普通文字。")
+                a.informativeText = String(localized: "选中的内容里有链接、公式、图片或代码。替换后，链接和代码会变成普通文字，公式和图片可能会被删掉。")
                 a.addButton(withTitle: String(localized: "替换"))
                 a.addButton(withTitle: String(localized: "取消"))
                 guard a.runModal() == .alertFirstButtonReturn else { return }
