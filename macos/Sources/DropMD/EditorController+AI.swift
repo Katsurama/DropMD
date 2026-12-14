@@ -89,6 +89,7 @@ extension EditorController {
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             translationTargetRange = (inRich: true, range: sel)
             translationSourceText = text
+            translationStartVersion = editVersion
             translationPresented = true
             return
         }
@@ -103,22 +104,32 @@ extension EditorController {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         translationTargetRange = (inRich: false, range: sel)
         translationSourceText = text
+        translationStartVersion = editVersion
         translationPresented = true
     }
 
     func applyTranslationReplacement(_ translated: String) {
         defer { translationTargetRange = nil }
         guard let target = translationTargetRange else { return }
+        // 翻译框开着时改了别处的字：同样的文字可能已经挪到别的位置，不按旧位置替换
+        flushPendingEdits()
+        guard editVersion == translationStartVersion else {
+            alert(String(localized: "替换译文已取消"), String(localized: "处理期间文档已修改，请重新操作。"))
+            return
+        }
         if target.inRich {
             guard let r = richView, let storage = r.textStorage,
                   NSMaxRange(target.range) <= storage.length,
                   (storage.string as NSString).substring(with: target.range) == translationSourceText else { return }
-            let attrs = RichStyle.plainTextLook(target.range.location < storage.length
-                ? storage.attributes(at: target.range.location, effectiveRange: nil)
-                : r.typingAttributes)
-            r.replace(target.range, with: NSAttributedString(string: translated, attributes: attrs),
-                      caret: target.range.location + (translated as NSString).length)
-            r.refreshTypingAttributes()
+            if r.selectionHasRichTokens(target.range) {
+                let a = NSAlert()
+                a.messageText = String(localized: "要用译文替换吗？")
+                a.informativeText = String(localized: "选中的内容里有链接、公式、图片或代码，译文是纯文字，替换后它们会变成普通文字。")
+                a.addButton(withTitle: String(localized: "替换"))
+                a.addButton(withTitle: String(localized: "取消"))
+                guard a.runModal() == .alertFirstButtonReturn else { return }
+            }
+            r.replaceSelection(target.range, withTranslation: translated)
         } else {
             guard let tv = textView else { return }
             let ns = tv.string as NSString
@@ -142,9 +153,9 @@ extension EditorController {
             let sel = r.selectedRange()
             let startSnapshot = storage.string
             if !forceFullDocument, sel.length > 0, NSMaxRange(sel) <= storage.length {
-                let sub = storage.attributedSubstring(from: sel)
-                let md = MarkdownCodec.serialize(RichBridge.blocks(from: sub))
+                // 全选时送整篇的 Markdown：只有一行、没有换行的文档也不会被当成一段里的几个字，丢掉标题、列表的格式
                 let isFull = sel.location == 0 && sel.length == storage.length
+                let md = isFull ? currentText : r.aiMarkdown(for: sel)
                 return AITextTarget(sourceMarkdown: md, startSnapshot: startSnapshot, richSelection: sel, sourceSelection: nil, isFullDocument: isFull)
             }
             if requireSelection { return nil }
@@ -201,40 +212,19 @@ extension EditorController {
         }
         let baseURL = fileURL?.deletingLastPathComponent()
         if let sel = target.richSelection, let r = richView, let storage = r.textStorage, NSMaxRange(sel) <= storage.length {
+            if !insertionOnly, !target.isFullDocument {
+                r.replaceSelection(sel, withAIMarkdown: markdown, baseURL: baseURL)
+                flushPendingEdits()
+                return
+            }
             var writeRange = insertionOnly ? NSRange(location: NSMaxRange(sel), length: 0) : sel
-            let blocks = MarkdownCodec.parse(markdown)
-            var rendered = NSMutableAttributedString(attributedString: RichBridge.attributed(from: blocks, baseURL: baseURL))
+            let rendered = NSMutableAttributedString(attributedString: RichBridge.attributed(from: MarkdownCodec.parse(markdown), baseURL: baseURL))
             if insertionOnly, storage.length > 0 {
                 // 插在选区所在的整段、整个表格、列表、引用之后，和图片识字一样，不从中间断开
                 let (at, lead) = r.imageTextInsertion("", after: NSRange(location: max(NSMaxRange(sel) - 1, sel.location), length: 0))
                 writeRange.location = at
                 if lead.attribute(DMKey.inDetails, at: lead.length - 1, effectiveRange: nil) != nil { RichBridge.markInDetails(rendered) }   // 留在折叠块里
                 rendered.insert(lead.attributedSubstring(from: NSRange(location: 0, length: lead.length - 1)), at: 0)   // 只要补在前一段末尾的换行
-            } else if !target.isFullDocument {
-                // 只换选中的一部分：结果是表格、标题、列表这类整段内容时，和选区前后同一段的字分开，不并进同一段
-                let ns = storage.string as NSString
-                var isBlock = true
-                if blocks.count == 1, case .line(let l) = blocks[0], l.kind == .body { isBlock = false }
-                let endsWithNewline = sel.length > 0 && ns.character(at: NSMaxRange(sel) - 1) == 0x0A
-                let textBefore = sel.location > 0 && ns.character(at: sel.location - 1) != 0x0A
-                let atLineEnd = !endsWithNewline && NSMaxRange(sel) < ns.length && ns.character(at: NSMaxRange(sel)) == 0x0A
-                let textAfter = !endsWithNewline && NSMaxRange(sel) < ns.length && !atLineEnd
-                // 表格、分隔线、折叠块后面补的空段落只在文末才要
-                switch blocks.last {
-                case .table?, .rule?, .details?:
-                    if NSMaxRange(sel) < ns.length, rendered.string.hasSuffix("\n\n") { rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1)) }
-                default: break
-                }
-                if isBlock, atLineEnd {
-                    writeRange.length += 1   // 连这一行的换行一起换掉：整段内容用自己的换行结尾（表格最后一格的换行不能换成正文的）
-                } else if rendered.string.hasSuffix("\n"), !endsWithNewline, !(isBlock && textAfter) {
-                    rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1))
-                }
-                if isBlock, textBefore {
-                    rendered.insert(NSAttributedString(string: "\n", attributes: r.newlineAttributes(at: sel.location - 1)), at: 0)
-                }
-                // 只是一段文字：照所在段落的样式（表格一格、标题、列表、折叠块），不把那一段改成正文
-                if !isBlock { rendered = NSMutableAttributedString(attributedString: r.fitted(rendered, to: r.paragraphAttributes(r.paragraphRange(at: sel.location)))) }
             }
             r.replace(writeRange, with: rendered, caret: writeRange.location + rendered.length)
             r.refreshTypingAttributes()

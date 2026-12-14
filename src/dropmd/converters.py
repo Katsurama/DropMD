@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -297,10 +298,26 @@ def _render(src: Path, dst: Path, media: Path, options: Options) -> str:
     return convert_markitdown(src, dst, media, options.inline_images)
 
 
+def _prune_stale_stages(folder: Path, max_age: float = 86400) -> None:
+    # 停止转换时进程被强制结束会跳过 finally，留下隐藏暂存目录。只清理一天前的：
+    # 同一文件夹里另一个还在跑的长转换（大 PDF 识字）可能很久不写暂存目录。不跟随符号链接
+    cutoff = time.time() - max_age
+    with suppress(OSError):
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not entry.name.startswith(".dropmd-"):
+                    continue
+                with suppress(OSError):
+                    st = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode) and st.st_mtime < cutoff:
+                        shutil.rmtree(entry.path)
+
+
 def convert(src: Path, dst: Path, options: Options) -> str:
     """每个任务在同卷独占暂存区写完，最后才替换目标 Markdown。"""
     _check_paths(src, dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
+    _prune_stale_stages(dst.parent)
     stage = Path(tempfile.mkdtemp(prefix=".dropmd-", dir=dst.parent))
     stage_id = _entry_id(stage.lstat())
     try:

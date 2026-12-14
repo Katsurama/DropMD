@@ -441,6 +441,10 @@
 "生成图像" = "Create Image";
 "生成图像…" = "Create Image…";
 "翻译所选内容…" = "Translate Selection…";
+"替换" = "Replace";
+"替换译文已取消" = "Replace with Translation Canceled";
+"要用译文替换吗？" = "Replace with Translation?";
+"选中的内容里有链接、公式、图片或代码，译文是纯文字，替换后它们会变成普通文字。" = "The selection contains links, formulas, images, or code. The translation is plain text, so they will become plain text after replacing.";
 "请先选择要翻译的文字" = "Select Text to Translate";
 "转换失败，请检查文件格式是否受支持。" = "Conversion failed. Make sure the file format is supported.";
 "追加内容" = "Text to Append";
@@ -518,6 +522,7 @@
 "Apple 智能拒绝处理这段内容（涉及敏感话题），可以选中其中一部分再试。" = "Apple Intelligence declined to process this content because it touches on sensitive topics. Select part of it and try again.";
 "（有一部分内容涉及敏感话题，Apple 智能没有处理）" = "(Part of the content touches on sensitive topics and was not processed by Apple Intelligence.)";
 "这个文件正在 DropMD 中打开，请先保存并关闭后再追加。" = "This file is open in DropMD. Save and close it before appending.";
+"这个文件不能写入（可能是只读或没有权限），没有追加任何内容。" = "This file can't be written to (it may be read-only or lack permissions). Nothing was appended.";
 "查找" = "Find";
 "查找…" = "Find…";
 "查找下一个" = "Find Next";

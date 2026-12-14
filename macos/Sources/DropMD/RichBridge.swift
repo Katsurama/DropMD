@@ -858,12 +858,13 @@ enum RichBridge {
     }
 
     /// seen：整篇里已经写过的图片编号。在找不到的图片的占位文字中间按回车会把它分到两段，同一张图也只写一次
-    private static func runs(_ storage: NSAttributedString, _ seen: inout Set<String>, _ range: NSRange) -> [MDRun] {
+    static func runs(_ storage: NSAttributedString, _ seen: inout Set<String>, _ range: NSRange) -> [MDRun] {
         guard range.length > 0 else { return [] }
         let ns = storage.string as NSString
         var out: [MDRun] = []
         var seenPaths: Set<String> = []   // 没有编号的图片（旧剪贴板内容）按路径算，只在同一段里去重
         var calloutDone = false            // 提示框标题同理
+        var emojiRuns: [Int] = []          // 用表情字体显示的片段
         storage.enumerateAttributes(in: range, options: []) { a, sub, _ in
             if let htmlInline = a[DMKey.htmlInline] as? String {
                 let fresh = (a[DMKey.htmlInlineID] as? String).map { seen.insert($0).inserted } ?? true
@@ -917,8 +918,10 @@ enum RichBridge {
                 .replacingOccurrences(of: "\u{FFFC}", with: "")
             guard !text.isEmpty else { return }
             if a[DMKey.softBreak] != nil { text = text.replacingOccurrences(of: " ", with: "\n") }
+            if (a[.font] as? NSFont)?.familyName == "Apple Color Emoji" { emojiRuns.append(out.count) }
             out.append(makeRun(text: text, attributes: a))
         }
+        MarkdownCodec.applyEmojiBold(&out, emoji: Set(emojiRuns))
         // 原样写着 [!NOTE] 的一行字（引用中间那行）不是提示框标题：和读入时一样拆成两段，保存时不另起一段引用
         if !calloutDone, out.count == 1, out[0].literal, MDCallout(header: out[0].text) != nil {
             var rest = out[0]

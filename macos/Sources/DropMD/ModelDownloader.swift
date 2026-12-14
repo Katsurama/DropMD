@@ -115,7 +115,7 @@ final class ModelDownloader: @unchecked Sendable {
     }
 
     /// 对限流（429）、服务器临时错误（5xx）和网络波动自动重试，最多 4 次
-    func withRetry<T>(_ what: String, _ body: () async throws -> T) async throws -> T {
+    func withRetry<T>(_ body: () async throws -> T) async throws -> T {
         var attempt = 0
         while true {
             if isCancelled || Task.isCancelled { throw CancellationError() }
@@ -240,7 +240,7 @@ final class ModelDownloader: @unchecked Sendable {
                 let url = URL(string: "https://huggingface.co/\(Self.encodePath(c.repoId))/resolve/\(c.revision)/\(Self.encodePath(f.rfilename))")!
                 let base = done
                 let label = "(\(index + 1)/\(plans.count)) \(c.title)"
-                try await withRetry(f.rfilename) {
+                try await withRetry {
                     try await downloadFile(url, to: dest) { received in
                         progress(base + received, total, label)
                     }

@@ -60,6 +60,19 @@ extension RichTextView {
             setInDetails(false)
             return
         }
+        // 紧挨着段内换行按回车：把它一起换成分段，否则新的一段开头留着一个看不见的换行
+        if !hasMarkedText() {
+            let ns = string as NSString
+            var sel = selectedRange()
+            // 只换一个：两个段内换行中间按回车，上一段留一个（空着的那一行）
+            if NSMaxRange(sel) < ns.length, ns.character(at: NSMaxRange(sel)) == 0x2028 {
+                sel.length += 1
+            } else if sel.location > 0, ns.character(at: sel.location - 1) == 0x2028 {
+                sel.location -= 1
+                sel.length += 1
+            }
+            if sel != selectedRange() { setSelectedRange(sel) }
+        }
         super.insertNewline(sender)
         switch kind {
         case .summary:
@@ -178,6 +191,24 @@ extension RichTextView {
         return nil
     }
 
+    /// 选区删到提示框标题开头为止：留下标题前的分段，否则标题并进上一段，保存成字面的 [!TIP]。
+    /// 选中的只有这个分段时返回 true（没有要删的）
+    private func keepBreakBeforeCallout(typing: Bool = false) -> Bool {
+        let sel = selectedRange()
+        // 从一段的开头删起（整段删掉）时标题前面还是分段，不用管；打字换掉整段时要留下分段
+        guard sel.length > 0, isCalloutHeaderStart(NSMaxRange(sel)),
+              typing || (sel.location > 0 && (string as NSString).character(at: sel.location - 1) != 0x0A) else { return false }
+        setSelectedRange(NSRange(location: sel.location, length: sel.length - 1))
+        return sel.length == 1
+    }
+
+    /// index 是提示框标题那一段的开头（前面是分段）
+    private func isCalloutHeaderStart(_ index: Int) -> Bool {
+        guard let storage = textStorage, index > 0, index < storage.length else { return false }
+        return (storage.string as NSString).character(at: index - 1) == 0x0A
+            && storage.attribute(DMKey.callout, at: index, effectiveRange: nil) != nil
+    }
+
     /// 选区只盖住它们的一部分时，扩大到整个（删掉就整个删掉，不会只删几个字、保存时又整个写回去）
     private func expandSelectionToObjects() {
         let sel = selectedRange()
@@ -190,6 +221,7 @@ extension RichTextView {
 
     override func deleteForward(_ sender: Any?) {
         let sel = selectedRange()
+        if sel.length > 0, keepBreakBeforeCallout() { NSSound.beep(); return }
         if sel.length > 0, deleteSelectionWithTables() { return }
         if sel.length == 0, let storage = textStorage, sel.location < storage.length {
             let para = paragraphRange(at: sel.location)
@@ -204,8 +236,11 @@ extension RichTextView {
                 }
                 return
             }
+            // 提示框上面一段的末尾：不把标题并上来
+            if atEnd, para.length > 1, isCalloutHeaderStart(NSMaxRange(para)) { NSSound.beep(); return }
         }
         if sel.length == 0, let r = objectRange(at: sel.location) { setSelectedRange(r) } else { expandSelectionToObjects() }
+        if keepBreakBeforeCallout() { NSSound.beep(); return }
         super.deleteForward(sender)
     }
 
@@ -250,7 +285,9 @@ extension RichTextView {
         guard startTable != nil || endTable != nil else { return false }
         if let t = startTable { sel = NSUnionRange(sel, t) }
         if let t = endTable { sel = NSUnionRange(sel, t) }
-        replace(sel, with: NSAttributedString(), caret: sel.location)
+        setSelectedRange(sel)
+        _ = keepBreakBeforeCallout()   // 表格下面是提示框：扩到表格末尾后，标题前的分段还要留着
+        replace(selectedRange(), with: NSAttributedString(), caret: sel.location)
         refreshTypingAttributes()
         return true
     }
@@ -331,8 +368,12 @@ extension RichTextView {
 
     override func deleteBackward(_ sender: Any?) {
         let sel = selectedRange()
+        if sel.length > 0, keepBreakBeforeCallout() { NSSound.beep(); return }
         if sel.length > 0, deleteSelectionWithTables() { return }
-        if sel.length > 0 { expandSelectionToObjects() }
+        if sel.length > 0 {
+            expandSelectionToObjects()
+            if keepBreakBeforeCallout() { NSSound.beep(); return }
+        }
         if sel.length == 0 {
             let para = paragraphRange(at: sel.location)
             let kind = currentKind
@@ -350,14 +391,14 @@ extension RichTextView {
 
     /// 自动格式：在段首输入“- ”“1. ”“# ”“> ”“[] ”后按空格，自动转换为对应样式
     override func insertText(_ string: Any, replacementRange: NSRange) {
-        if replacementRange.location == NSNotFound, !hasMarkedText() { moveCaretOutOfObjects(); expandSelectionToObjects() }
+        if replacementRange.location == NSNotFound, !hasMarkedText() { moveCaretOutOfObjects(); expandSelectionToObjects(); _ = keepBreakBeforeCallout(typing: true) }
         if let s = string as? String, s == " ", selectedRange().length == 0, autoFormat() { return }
         super.insertText(string, replacementRange: replacementRange)
     }
 
     /// 输入法开始拼字时也一样（拼好的字会替换掉拼写中的文字，位置在这里就定了）
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        if replacementRange.location == NSNotFound, !hasMarkedText() { moveCaretOutOfObjects(); expandSelectionToObjects() }
+        if replacementRange.location == NSNotFound, !hasMarkedText() { moveCaretOutOfObjects(); expandSelectionToObjects(); _ = keepBreakBeforeCallout(typing: true) }
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
     }
 

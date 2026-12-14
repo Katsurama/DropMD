@@ -62,6 +62,31 @@ struct MarkdownDocument: FileDocument {
         detect(data)?.text ?? String(decoding: data, as: UTF8.self)
     }
 
+    /// 向已有文本末尾追加一段内容，沿用原文件换行符（CRLF/LF），并按标量数末尾换行以免把 \r\n 算错
+    static func appending(_ addition: String, to existing: String) -> String {
+        guard !addition.isEmpty else { return existing }
+        if existing.isEmpty { return addition + "\n" }
+        let nl = existing.contains("\r\n") ? "\r\n" : "\n"
+        let scalars = existing.unicodeScalars
+        var i = scalars.endIndex
+        var trailing = 0
+        while trailing < 2, i > scalars.startIndex {
+            let prev = scalars.index(before: i)
+            if scalars[prev] == "\n" {
+                trailing += 1
+                i = prev
+                if i > scalars.startIndex {
+                    let cr = scalars.index(before: i)
+                    if scalars[cr] == "\r" { i = cr }
+                }
+            } else {
+                break
+            }
+        }
+        let separator = String(repeating: nl, count: 2 - trailing)
+        return existing + separator + addition + nl
+    }
+
     /// 绝大部分是正常的 UTF-8，只坏了几个字节：系统会猜成别的编码，整篇都成乱码，改了再存就真坏了
     private static func looksLikeDamagedUTF8(_ data: Data) -> Bool {
         let b = [UInt8](data)

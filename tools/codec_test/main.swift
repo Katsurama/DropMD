@@ -337,6 +337,58 @@ firstIsBody("段首 \\[a\\] 后面有字是段落", "\\[a\\] 之后的字。\n")
 check("段首 $$a$$ 后面有字往返不变", "$$a + b$$ 是和。\n\n第二段。\n\n$$\nc = d\n$$\n")
 check("单行公式块仍是公式块", "$$x^2$$\n")
 check("引用中间的 [!NOTE] 不拆开引用", "> 开头\n> [!NOTE]\n> 细节\n")
+// 改过的一块照原文写法：硬换行（\、两个空格、<br>）、~~~ 围栏、缩进代码块、1) 编号
+func appendX(_ b: inout [MDBlock], _ i: Int) {
+    if case .line(var l) = b[i] { l.runs.append(MDRun(text: "X")); b[i] = .line(l) }
+}
+func editCode(_ b: inout [MDBlock], _ i: Int) {
+    if case .code(let lang, var lines, let gap) = b[i] { lines[0] += "X"; b[i] = .code(lang: lang, lines: lines, listGap: gap) }
+}
+checkKeep("硬换行：照原文的反斜杠", "甲\\\n乙\n", "甲\\\n乙X\n") { appendX(&$0, 0) }
+checkKeep("硬换行：照原文的两个空格", "甲  \n乙\n", "甲  \n乙X\n") { appendX(&$0, 0) }
+checkKeep("硬换行：照原文的 <br>", "甲<br>乙\n", "甲<br>乙X\n") { appendX(&$0, 0) }
+checkKeep("硬换行：列表项里的反斜杠", "- 甲\\\n  乙\n", "- 甲\\\n  乙X\n") { appendX(&$0, 0) }
+checkKeep("硬换行：编号列表里的两个空格", "1. 甲  \n   乙\n", "1. 甲  \n   乙X\n") { appendX(&$0, 0) }
+checkKeep("硬换行：下一行像列表时写 <br>", "甲\\\n乙\n", "甲<br>- 乙\n") {
+    if case .line(var l) = $0[0] { l.runs = [MDRun(text: "甲\u{2028}- 乙")]; $0[0] = .line(l) }
+}
+checkKeep("硬换行：段末写 <br>，段首的去掉", "甲\\\n乙\n\n丙\n", "甲<br>\n\n丙\n") {
+    if case .line(var l) = $0[0] { l.runs = [MDRun(text: "\u{2028}甲\u{2028}")]; $0[0] = .line(l) }
+}
+checkKeep("~~~ 围栏改字后还是 ~~~", "~~~python\nprint(1)\n~~~\n", "~~~python\nprint(1)X\n~~~\n") { editCode(&$0, 0) }
+checkKeep("缩进代码块改字后还是缩进", "正文\n\n    a = 1\n    b = 2\n\n后文\n", "正文\n\n    a = 1X\n    b = 2\n\n后文\n") { editCode(&$0, 1) }
+checkKeep("1) 编号改字后还是 )", "1) 第一\n2) 第二\n", "1) 第一X\n2) 第二\n") { appendX(&$0, 0) }
+checkKeep("1) 编号中间加一项也用 )", "1) 第一\n2) 第二\n", "1) 第一\n2) 新\n3) 第二\n") {
+    $0.insert(.line(MDLine(kind: .ordered(0), runs: [MDRun(text: "新")])), at: 1)
+}
+checkKeep("1) 编号的待办改字后还是 )", "1) [ ] 第一\n2) [ ] 第二\n", "1) [ ] 第一X\n2) [ ] 第二\n") { appendX(&$0, 0) }
+checkKeep("1) 编号：多行的项后面加一项也用 )", "1) 第一\n2) 第二\\\n   续行\n", "1) 第一\n2) 第二\\\n   续行\n3) 新\n") {
+    $0.append(.line(MDLine(kind: .ordered(0), runs: [MDRun(text: "新")])))
+}
+checkKeep("1) 编号：带子项的项后面加一项也用 )", "1) 第一\n   - 子项\n", "1) 第一\n   - 子项\n2) 第二\n") {
+    $0.append(.line(MDLine(kind: .ordered(0), runs: [MDRun(text: "第二")])))
+}
+for (name, indent) in [("4 格", "    "), ("Tab", "\t")] {
+    checkKeep("1) 编号：\(name)缩进的子列表改字后还是 )、缩进不变", "- 父\n\(indent)1) 子\n\(indent)2) 子二\n", "- 父\n\(indent)1) 子X\n\(indent)2) 子二\n") { appendX(&$0, 1) }
+}
+// 硬换行：段首的 <br> 在标题、列表、表格里留着；下一行是表格分隔行时写 <br>
+for doc in ["| a | <br>b |\n| --- | --- |\n| 1 | 2 |\n", "## <br>标题\n", "- <br>项目\n"] {
+    check("段首 <br> 读写不变 \(doc.debugDescription)", doc)
+}
+checkKeep("硬换行：改了标题，段首 <br> 留着", "## <br>标题\n", "## <br>标题X\n") { appendX(&$0, 0) }
+checkKeep("硬换行：改了列表项，段首 <br> 留着", "- <br>项目\n", "- <br>项目X\n") { appendX(&$0, 0) }
+checkKeep("硬换行：下一行是表格分隔行时写 <br>", "甲  \n乙\n\n丙\n", "甲  \n乙\n\n丙  \n| a | b |<br>| --- | --- |\n") {
+    if case .line(var l) = $0[1] { l.runs = [MDRun(text: "丙\u{2028}| a | b |\u{2028}| --- | --- |")]; $0[1] = .line(l) }
+}
+// 原文硬换行的写法：代码里的行尾 \、<branch> 这种标签、四个反引号围栏里的 ``` 都不算
+checkKeep("硬换行写法：缩进代码里的 \\ 不算", "Run:\n\n    cmd \\\n      --a \\\n      --b\n\n甲<br>乙\n", "Run:\n\n    cmd \\\n      --a \\\n      --b\n\n甲<br>乙X\n") { appendX(&$0, 2) }
+checkKeep("硬换行写法：<branch> 不算 <br>", "Use <branch> here\n\n甲\\\n乙\n", "Use <branch> here\n\n甲\\\n乙X\n") { appendX(&$0, 1) }
+do {
+    let style = MarkdownCodec.hardBreakStyle("````md\n```\na \\\nb \\\n```\n````\n\n甲<br>乙\n")
+    if style == "<br>" { print("ok   硬换行写法：四个反引号围栏里的 ``` 不算结束") } else { failures += 1; print("FAIL 硬换行写法：四个反引号围栏 \(style.debugDescription)") }
+    let parsed = MarkdownCodec.parse(MarkdownCodec.serialize([body("甲"), .line(MDLine(kind: .body, runs: [MDRun(text: "丙\u{2028}| a | b |\u{2028}| --- | --- |")]))], breaks: "  "))
+    if parsed.count == 2 { print("ok   硬换行：表格分隔行不会读成表格") } else { failures += 1; print("FAIL 硬换行：表格分隔行读成了 \(parsed)") }
+}
 // 提取待办插在选区所在整块之后：表格、段落、代码块里的空行不算结束
 func checkBlockEnd(_ name: String, _ text: String, after needle: String, _ expected: Int) {
     let at = (text as NSString).range(of: needle)

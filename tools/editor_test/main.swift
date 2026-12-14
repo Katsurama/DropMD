@@ -2665,8 +2665,12 @@ MainActor.assumeIsolated {
               bom + crlfYAML + "\r\n\r\n" + leadingBlank)
         check("文档属性写入：无闭合标记时不删除旧内容",
               SiriAIManager.upsertYAMLFrontMatter(yaml, into: "---\n原文"), yaml + "\n\n---\n原文")
-        check("文档属性写入：文末仅有 YAML、没有换行",
-              SiriAIManager.upsertYAMLFrontMatter(yaml, into: "---\nold: 1\n..."), yaml)
+        check("文档属性写入：文末仅有 YAML、没有换行，原有的其他项保留",
+              SiriAIManager.upsertYAMLFrontMatter(yaml, into: "---\nold: 1\n..."),
+              "---\nold: 1\ntitle: \"DropMD: \\\"Beta\\\" 计划\"\ndate: 2026-11-24\ntags:\n  - \"macOS\"\n  - \"Markdown\"\nsummary: \"发布前 最终检查\"\n---")
+        check("文档属性写入：只换标题、标签、摘要，原有日期、作者、别名、注释和顺序都保留",
+              SiriAIManager.upsertYAMLFrontMatter(yaml, into: "---\n# 笔记属性\nauthor: Alice\ntitle: Draft\naliases:\n  - q4-plan\ntags:\n- old\ndate: 2024-03-10\npermalink: /posts/q4\n---\n\n# Q4\n"),
+              "---\n# 笔记属性\nauthor: Alice\ntitle: \"DropMD: \\\"Beta\\\" 计划\"\naliases:\n  - q4-plan\ntags:\n  - \"macOS\"\n  - \"Markdown\"\ndate: 2024-03-10\npermalink: /posts/q4\nsummary: \"发布前 最终检查\"\n---\n\n# Q4\n")
 
         // 文档问答上下文筛选：优先保留匹配关键词段落
         let qaParas = [
@@ -4035,6 +4039,180 @@ do {
         centered.enumerateAttribute(DMKey.image, in: NSRange(location: 0, length: centered.length)) { v, _, _ in if let v = v as? String { shown = v } }
         check("居中段落里属性值带 > 的图片", shown, "p.png")
         check("CRLF 的公式块", "\(MarkdownCodec.isMathBlock("\\[\r\n\\text{a\\]}\r\n\\]"))", "true")
+    }
+    // AI 改写只换选中的几个字：原样返回时文档一字不变，不把标题、待办、表格一格拆开
+    do {
+        func saved(_ tv: RichTextView, _ base: String) -> String { MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: base) }
+        for (doc, word) in [("- [ ] Buy milk today\n", "milk"), ("# Project kickoff notes\n\nBody\n", "kickoff"),
+                            ("- apple pie\n- banana\n", "pie"), ("> quoted words here\n", "words"),
+                            ("| Name | Bio |\n| --- | --- |\n| Alice | engineer in Tokyo |\n", "engineer in Tokyo"),
+                            ("1. first step here\n2. second\n", "step"), ("Plain words here\n", "words")] {
+            let tv = makeView(doc)
+            let sel = (tv.string as NSString).range(of: word)
+            tv.replaceSelection(sel, withAIMarkdown: tv.aiMarkdown(for: sel), baseURL: nil)
+            check("AI 原样返回：\(word)", saved(tv, doc), doc)
+        }
+        let tv = makeView("Buy milk today\n\nNext\n")
+        let sel = (tv.string as NSString).range(of: "milk")
+        tv.replaceSelection(sel, withAIMarkdown: "**milk**", baseURL: nil)
+        check("AI 改写一段里的几个字：留在同一段", md(tv), "Buy **milk** today\n\nNext\n")
+        let tv2 = makeView("Buy milk today\n\nNext\n")
+        tv2.replaceSelection((tv2.string as NSString).range(of: "milk"), withAIMarkdown: "| a | b |\n| --- | --- |\n| 1 | 2 |", baseURL: nil)
+        check("AI 结果是表格：和前后的字分开", md(tv2), "Buy\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\ntoday\n\nNext\n")
+    }
+    // 译文替换：每行用原来对应那一段的样式；选区里有链接时要先确认
+    do {
+        let tv = makeView("# Title\n\nBody text here\n")
+        tv.replaceSelection((tv.string as NSString).range(of: "Title\nBody text here"), withTranslation: "标题\n这里是正文")
+        check("译文替换标题和正文", md(tv), "# 标题\n\n这里是正文\n")
+        let tv2 = makeView("See [Docs](https://example.com/docs) now\n")
+        check("选区里有链接", "\(tv2.selectionHasRichTokens((tv2.string as NSString).range(of: "See Docs now")))", "true")
+        check("选区里没有链接", "\(tv2.selectionHasRichTokens((tv2.string as NSString).range(of: "See")))", "false")
+    }
+    // 紧挨着段内换行按回车：分成两段，不留字面的 <br>
+    for (name, at) in [("前", "Alice"), ("后", "**")] {
+        let tv = makeView("**Owner:** Alice  \n**Status:** Draft\n")
+        let ns = tv.string as NSString
+        tv.setSelectedRange(NSRange(location: at == "Alice" ? NSMaxRange(ns.range(of: "Alice")) : ns.range(of: "Status").location, length: 0))
+        tv.insertNewline(nil)
+        check("段内换行\(name)按回车", md(tv), "**Owner:** Alice\n\n**Status:** Draft\n")
+        check("段内换行\(name)按回车：换行没留在字里", tv.string, "Owner: Alice\nStatus: Draft\n")
+    }
+    // 删到提示框标题开头为止：标题前的分段留着，不保存成字面的 [!TIP]
+    do {
+        let doc = "前一段文字\n\n> [!TIP]\n> 提示内容\n"
+        let tv = makeView(doc)
+        let ns = tv.string as NSString
+        tv.setSelectedRange(NSRange(location: NSMaxRange(ns.range(of: "前一段")), length: ns.range(of: "提示\n").location - NSMaxRange(ns.range(of: "前一段"))))
+        tv.deleteBackward(nil)
+        check("删到提示框标题前", md(tv), "前一段\n\n> [!TIP]\n> 提示内容\n")
+        let tv2 = makeView(doc)
+        tv2.setSelectedRange(NSRange(location: NSMaxRange((tv2.string as NSString).range(of: "文字")), length: 0))
+        tv2.deleteForward(nil)
+        check("提示框上一段末尾向后删除", md(tv2), doc)
+        let tv3 = makeView("> 引用的文字\n\n> [!TIP]\n> 提示内容\n")
+        let ns3 = tv3.string as NSString
+        tv3.setSelectedRange(NSRange(location: NSMaxRange(ns3.range(of: "引用的")), length: ns3.range(of: "提示\n").location - NSMaxRange(ns3.range(of: "引用的"))))
+        tv3.deleteBackward(nil)
+        check("引用删到提示框标题前", md(tv3), "> 引用的\n\n> [!TIP]\n> 提示内容\n")
+    }
+    // 表情符号用表情字体显示、没有粗体：改别的段落时，标题开头的 ] 和粗体里的表情都照原文
+    for doc in ["## ]🔄 变换\n\n正文\n", "**a🔄b** c\n\n正文\n", "**🔄a** c\n\n正文\n"] {
+        let tv = makeView(doc)
+        tv.setSelectedRange(NSRange(location: NSMaxRange((tv.string as NSString).range(of: "正文")), length: 0))
+        type(tv, "X")
+        check("改别处不动 \(doc.prefix(8).debugDescription)", MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: doc),
+              doc.replacingOccurrences(of: "正文", with: "正文X"))
+    }
+    // MarkdownDocument.appending：沿用原文件 CRLF / LF，按标量计数末尾换行
+    do {
+        check("追加内容：空文档", MarkdownDocument.appending("World", to: ""), "World\n")
+        check("追加内容：无结尾换行 LF", MarkdownDocument.appending("World", to: "Hello"), "Hello\n\nWorld\n")
+        check("追加内容：单结尾换行 LF", MarkdownDocument.appending("World", to: "Hello\n"), "Hello\n\nWorld\n")
+        check("追加内容：双结尾换行 LF", MarkdownDocument.appending("World", to: "Hello\n\n"), "Hello\n\nWorld\n")
+        check("追加内容：单结尾换行 CRLF", MarkdownDocument.appending("World", to: "Hello\r\n"), "Hello\r\n\r\nWorld\r\n")
+        check("追加内容：双结尾换行 CRLF", MarkdownDocument.appending("World", to: "Hello\r\n\r\n"), "Hello\r\n\r\nWorld\r\n")
+        check("追加内容：无结尾换行 CRLF", MarkdownDocument.appending("World", to: "A\r\nB"), "A\r\nB\r\n\r\nWorld\r\n")
+        check("追加内容：空追加保持原样", MarkdownDocument.appending("", to: "Hello\r\n"), "Hello\r\n")
+        check("追加内容：全空保持原样", MarkdownDocument.appending("", to: ""), "")
+        check("追加内容：仅单 LF", MarkdownDocument.appending("World", to: "\n"), "\n\nWorld\n")
+        check("追加内容：仅单 CRLF", MarkdownDocument.appending("World", to: "\r\n"), "\r\n\r\nWorld\r\n")
+    }
+    // AI 改写一段里的几个字：字号、粗体照这一段（标题、表头、代码），AI 带上的标题、待办写法不拆段、不留方框
+    do {
+        @MainActor func font(_ tv: RichTextView, _ word: String) -> NSFont { tv.textStorage!.attribute(.font, at: (tv.string as NSString).range(of: word).location, effectiveRange: nil) as! NSFont }
+        @MainActor func rewrite(_ doc: String, _ word: String, _ result: String?) -> RichTextView {
+            let tv = makeView(doc)
+            let sel = (tv.string as NSString).range(of: word)
+            tv.replaceSelection(sel, withAIMarkdown: result ?? tv.aiMarkdown(for: sel), baseURL: nil)
+            return tv
+        }
+        let h = makeView("# Project kickoff notes\n\nBody\n")
+        check("AI：标题里的字不带粗体送出", h.aiMarkdown(for: (h.string as NSString).range(of: "kickoff")), "kickoff")
+        let h2 = rewrite("# Project kickoff notes\n\nBody\n", "kickoff", "launch")
+        check("AI：标题里换字", md(h2), "# Project launch notes\n\nBody\n")
+        check("AI：标题里换的字还是标题字号", "\(font(h2, "launch").pointSize == font(h2, "Project").pointSize)", "true")
+        let table = "| Name | Bio |\n| --- | --- |\n| Alice | engineer |\n"
+        let t = makeView(table)
+        check("AI：表头的字不带粗体送出", t.aiMarkdown(for: (t.string as NSString).range(of: "Name")), "Name")
+        let t2 = rewrite(table, "Name", "Title")
+        check("AI：表头换字还是粗体", "\(RichStyle.isBold(font(t2, "Title")))", "true")
+        let t3 = rewrite(table, "engineer", "# Senior")
+        check("AI：格子里返回标题写法", md(t3), "| Name | Bio |\n| --- | --- |\n| Alice | Senior |\n")
+        check("AI：格子里的字还是正文字号", "\(font(t3, "Senior").pointSize == font(t3, "Alice").pointSize)", "true")
+        check("AI：格子里返回待办写法", md(rewrite(table, "engineer", "- [ ] fix")), "| Name | Bio |\n| --- | --- |\n| Alice | fix |\n")
+        let code = "```swift\nlet x = *a*\n```\n"
+        let c = makeView(code)
+        check("AI：代码里的字照原文送出", c.aiMarkdown(for: (c.string as NSString).range(of: "*a*")), "*a*")
+        let c2 = rewrite(code, "*a*", nil)
+        check("AI：代码里原样返回", md(c2), code)
+        check("AI：代码里的字还是等宽", "\(font(c2, "*a*").isFixedPitch)", "true")
+        check("AI：待办里返回待办写法", md(rewrite("- [ ] Buy milk\n", "Buy milk", "- [ ] Buy oat milk")), "- [ ] Buy oat milk\n")
+        let task = makeView("- [ ] Buy milk\n")
+        check("AI：选到待办方框不送方框", task.aiMarkdown(for: NSRange(location: 0, length: 5)), "Buy")
+    }
+    // 译文替换：选区带着段末换行、提示框标题、表格几格、几个待办时，段落和格子都不并
+    do {
+        @MainActor func translate(_ doc: String, _ range: (String) -> NSRange, _ text: String) -> RichTextView {
+            let tv = makeView(doc)
+            tv.replaceSelection(range(tv.string), withTranslation: text)
+            return tv
+        }
+        check("译文：选区带段末换行", md(translate("# Title\n\nBody\n", { _ in NSRange(location: 0, length: 6) }, "标题")), "# 标题\n\nBody\n")
+        check("译文：提示框上一段", md(translate("前一段\n\n> [!TIP]\n> 内容\n", { _ in NSRange(location: 0, length: 4) }, "First")), "First\n\n> [!TIP]\n> 内容\n")
+        let table = "| Name | Bio |\n| --- | --- |\n| Alice | engineer |\n"
+        check("译文：表格两格", md(translate(table, { ($0 as NSString).range(of: "Alice\nengineer") }, "爱丽丝\n工程师")), "| Name | Bio |\n| --- | --- |\n| 爱丽丝 | 工程师 |\n")
+        check("译文：表格两格只回一行", md(translate(table, { ($0 as NSString).range(of: "Alice\nengineer") }, "爱丽丝工程师")), "| Name | Bio |\n| --- | --- |\n| 爱丽丝工程师 | engineer |\n")
+        let tasks = translate("- [ ] Buy milk\n- [ ] Walk dog\n", { ($0 as NSString).range(of: "Buy milk\n☐ Walk dog") }, "买牛奶\n遛狗")
+        check("译文：两个待办", md(tasks), "- [ ] 买牛奶\n- [ ] 遛狗\n")
+        check("译文：两个待办的方框都在", tasks.string, "☐ 买牛奶\n☐ 遛狗\n")
+    }
+    // 文档属性：顶格的注释、中文键、带引号的键都留着
+    do {
+        let generated = "---\ntitle: \"New\"\ndate: 2026-12-14\ntags:\n  - \"b\"\nsummary: \"Sum\"\n---"
+        check("文档属性：注释留在原处", SiriAIManager.mergedYAMLFrontMatter(generated, into: "---\ntitle: Old\n# Keep this comment\nauthor: Alice\ntags:\n  - a\n# Trailing comment\n---"),
+              "---\ntitle: \"New\"\n# Keep this comment\nauthor: Alice\ntags:\n  - \"b\"\n# Trailing comment\ndate: 2026-12-14\nsummary: \"Sum\"\n---")
+        check("文档属性：中文键、带引号的键", SiriAIManager.mergedYAMLFrontMatter(generated, into: "---\ntitle: 旧标题\n作者: 张三\n\"custom key\": 42\n---"),
+              "---\ntitle: \"New\"\n作者: 张三\n\"custom key\": 42\ndate: 2026-12-14\ntags:\n  - \"b\"\nsummary: \"Sum\"\n---")
+    }
+    // 提示框标题前的分段：打字换掉整段、输入法拼字、连着表格一起删，都留着
+    do {
+        let doc = "前一段文字\n\n> [!TIP]\n> 提示内容\n"
+        let tv = makeView(doc)
+        tv.setSelectedRange((tv.string as NSString).range(of: "前一段文字\n"))
+        tv.insertText("新", replacementRange: NSRange(location: NSNotFound, length: 0))
+        check("打字换掉提示框上面一整段", md(tv), "新\n\n> [!TIP]\n> 提示内容\n")
+        let tv2 = makeView("第一段\n\n" + doc)
+        tv2.setSelectedRange((tv2.string as NSString).range(of: "前一段文字\n"))
+        tv2.insertText("新", replacementRange: NSRange(location: NSNotFound, length: 0))
+        check("打字换掉提示框上面一整段（不在开头）", md(tv2), "第一段\n\n新\n\n> [!TIP]\n> 提示内容\n")
+        let tv3 = makeView(doc)
+        tv3.setSelectedRange((tv3.string as NSString).range(of: "文字\n"))
+        tv3.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        tv3.insertText("你", replacementRange: NSRange(location: NSNotFound, length: 0))
+        check("输入法拼字换掉提示框上一段的末尾", md(tv3), "前一段你\n\n> [!TIP]\n> 提示内容\n")
+        let tv4 = makeView("前一段文字\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n> [!TIP]\n> 提示内容\n")
+        let ns4 = tv4.string as NSString
+        let from = ns4.range(of: "文字").location
+        tv4.setSelectedRange(NSRange(location: from, length: ns4.range(of: "提示\n").location - from))
+        tv4.deleteBackward(nil)
+        check("连着表格删到提示框标题前", md(tv4), "前一段\n\n> [!TIP]\n> 提示内容\n")
+    }
+    // 表情在粗体边上、两段粗体中间：改别的段落时照原文
+    for doc in ["🔄**重点**\n\n正文\n", "**重点**🔄\n\n正文\n", "- 🔥**Fast**\n\n正文\n", "[🔄](https://x.com)**b**\n\n正文\n",
+                "**a**🔄**b**\n\n正文\n", "**🔄重点**\n\n正文\n", "**a🔄*🔄*b** c\n\n正文\n"] {
+        let tv = makeView(doc)
+        tv.setSelectedRange(NSRange(location: NSMaxRange((tv.string as NSString).range(of: "正文")), length: 0))
+        type(tv, "X")
+        check("表情粗体：改别处不动 \(doc.prefix(12).debugDescription)", MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: doc),
+              doc.replacingOccurrences(of: "正文", with: "正文X"))
+    }
+    // 两个段内换行中间按回车：只换掉一个，上一段留着那个空行
+    do {
+        let tv = makeView("a<br><br>b\n")
+        tv.setSelectedRange(NSRange(location: 2, length: 0))
+        tv.insertNewline(nil)
+        check("两个段内换行中间按回车", tv.string, "a\u{2028}\nb\n")
     }
 print(failures == 0 ? "全部通过" : "失败 \(failures) 项")
     if failures > 0 { exit(1) }

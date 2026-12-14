@@ -584,13 +584,49 @@ enum SiriAIManager {
         let cleanYAML = yaml.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanYAML.isEmpty else { return nil }
         let newline = markdown.first { $0 == "\n" || $0 == "\r\n" } == "\r\n" ? "\r\n" : "\n"
-        let replacement = cleanYAML.replacingOccurrences(of: "\r\n", with: "\n")
+        let existing = MarkdownCodec.yamlFrontMatter(in: markdown)
+        let merged = existing.map { mergedYAMLFrontMatter(cleanYAML, into: String(markdown[$0.range])) } ?? cleanYAML
+        let replacement = merged.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\n", with: newline)
-        if let existing = MarkdownCodec.yamlFrontMatter(in: markdown) {
+        if let existing {
             return (existing.range, replacement)
         }
         let start = markdown.hasPrefix("\u{FEFF}") ? markdown.index(after: markdown.startIndex) : markdown.startIndex
         return (start..<start, replacement + newline + (start == markdown.endIndex ? "" : newline))
+    }
+
+    /// 已有 YAML 时只换生成的那几项（原来有 date 就留着原来的），作者、别名等其余各项和注释原样保留、位置不变
+    static func mergedYAMLFrontMatter(_ generated: String, into existing: String) -> String {
+        // 按顶格的“键:”（可以是中文、带引号）分组，缩进行、顶格的 “- ” 列表项和空行跟着前一个键；
+        // 顶格的注释自成一组，不跟着前一个键被换掉
+        func groups(_ lines: ArraySlice<String>) -> [(key: String?, lines: [String])] {
+            var out: [(key: String?, lines: [String])] = []
+            for line in lines {
+                if line.hasPrefix("#") { out.append((nil, [line])); continue }
+                let key = line.range(of: #"^(?:"[^"]*"|'[^']*'|[^\s#'"-][^:#]*?)[ \t]*:(?=[ \t]|$)"#, options: .regularExpression)
+                    .map { String(line[$0].dropLast()).trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
+                if let key { out.append((key, [line])) } else if out.isEmpty { out.append((nil, [line])) } else { out[out.count - 1].lines.append(line) }
+            }
+            return out
+        }
+        let new = generated.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let old = existing.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        guard new.count >= 2, old.count >= 2 else { return generated }
+        let fresh = groups(new[1..<(new.count - 1)])
+        let kept = groups(old[1..<(old.count - 1)])
+        let oldKeys = Set(kept.compactMap(\.key))
+        var used: Set<String> = []
+        var body: [String] = []
+        for g in kept {
+            if let key = g.key, key != "date", let f = fresh.first(where: { $0.key == key }) {
+                body += f.lines
+                used.insert(key)
+            } else {
+                body += g.lines
+            }
+        }
+        for f in fresh where f.key.map({ !used.contains($0) && !oldKeys.contains($0) }) ?? false { body += f.lines }
+        return ([new[0]] + body + [new[new.count - 1]]).joined(separator: "\n")
     }
 
     static func upsertYAMLFrontMatter(_ yaml: String, into markdown: String) -> String {

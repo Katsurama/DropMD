@@ -1,0 +1,153 @@
+import AppKit
+
+// AI 整理、转表格、翻译的结果写回单页：只换选中的部分，不拆开选区所在的段落、表格
+extension RichTextView {
+    /// 选区在同一段里：不跨段，也不含分隔线、公式块这种自成一段的内容
+    func isInlineSelection(_ sel: NSRange) -> Bool {
+        guard let storage = textStorage, sel.length > 0, NSMaxRange(sel) <= storage.length else { return false }
+        let breaks = CharacterSet(charactersIn: "\n\r\u{2029}")
+        guard (storage.string as NSString).rangeOfCharacter(from: breaks, options: [], range: sel).location == NSNotFound else { return false }
+        var block = false
+        storage.enumerateAttributes(in: sel, options: []) { a, _, stop in
+            if a[DMKey.rule] != nil || (a[DMKey.math] != nil && a[DMKey.raw] != nil) { block = true; stop.pointee = true }
+        }
+        return !block
+    }
+
+    /// 一段里选中的字：待办开头的“☐ ”是显示用的，不算
+    private func inlineRange(_ sel: NSRange) -> NSRange {
+        let para = paragraphRange(at: sel.location)
+        guard case .task = RichBridge.kind(of: paragraphAttributes(para)), sel.location < para.location + 2 else { return sel }
+        let start = min(para.location + 2, NSMaxRange(sel))
+        return NSRange(location: start, length: NSMaxRange(sel) - start)
+    }
+
+    /// 选区交给 AI 的 Markdown。一段里的几个字只送文字本身的格式：标题、表头本身的粗体，
+    /// 待办、列表、表格格子这些段落样式都不送，否则原样返回也会被当成另一段插回来
+    func aiMarkdown(for sel: NSRange) -> String {
+        guard let storage = textStorage else { return "" }
+        guard isInlineSelection(sel) else { return MarkdownCodec.serialize(RichBridge.blocks(from: storage.attributedSubstring(from: sel))) }
+        let r = inlineRange(sel)
+        let para = paragraphAttributes(paragraphRange(at: sel.location))
+        let kind = RichBridge.kind(of: para)
+        if kind.isMonospaced { return (storage.string as NSString).substring(with: r) }   // 代码、原样内容照原文送
+        var seen: Set<String> = []
+        let header = RichBridge.tableBlock(of: para)?.startingRow == 0
+        return MarkdownCodec.inline(RichBridge.runs(storage, &seen, r), heading: kind.isHeading || header)
+    }
+
+    /// 用 AI 返回的 Markdown 换掉选区（不是整篇）
+    func replaceSelection(_ sel: NSRange, withAIMarkdown markdown: String, baseURL: URL?) {
+        guard let storage = textStorage, NSMaxRange(sel) <= storage.length else { return }
+        let blocks = MarkdownCodec.parse(markdown)
+        let para = paragraphAttributes(paragraphRange(at: sel.location))
+        let cell = RichBridge.tableBlock(of: para)
+        if isInlineSelection(sel) {
+            let r = inlineRange(sel)
+            let kind = RichBridge.kind(of: para)
+            if kind.isMonospaced {
+                let text = NSAttributedString(string: markdown.trimmingCharacters(in: .newlines), attributes: storage.attributes(at: r.location, effectiveRange: nil))
+                replace(r, with: text, caret: r.location + text.length)
+                refreshTypingAttributes()
+                return
+            }
+            // 结果是一段文字（AI 可能带上标题、待办等写法）：只取文字，按这一段的样式排（标题字号、表头粗体、折叠块）。
+            // 表格格子里只能放一段：几段用段内换行连起来
+            let lines = blocks.compactMap { b -> MDLine? in if case .line(let l) = b { return l } else { return nil } }
+            if !lines.isEmpty, lines.count == blocks.count, lines.count == 1 || cell != nil {
+                var runs = Array(lines.map(\.runs).joined(separator: [MDRun(text: "\u{2028}")]))
+                if cell?.startingRow == 0 { runs = runs.map { var x = $0; x.bold = true; return x } }
+                let rendered = fitted(RichBridge.runsString(runs, kind: cell == nil ? kind : .body, baseURL: baseURL, inCell: cell != nil), to: para)
+                replace(r, with: rendered, caret: r.location + rendered.length)
+                refreshTypingAttributes()
+                return
+            }
+        }
+        var writeRange = sel
+        var rendered = NSMutableAttributedString(attributedString: RichBridge.attributed(from: blocks, baseURL: baseURL))
+        let ns = storage.string as NSString
+        var isBlock = true
+        if blocks.count == 1, case .line(let l) = blocks[0], l.kind == .body { isBlock = false }
+        // 表格一格里只能放文字：结果是整段内容也并成这一格的字，不在表格中间另起一段
+        if isInlineSelection(sel), cell != nil { isBlock = false }
+        let endsWithNewline = sel.length > 0 && ns.character(at: NSMaxRange(sel) - 1) == 0x0A
+        let textBefore = sel.location > 0 && ns.character(at: sel.location - 1) != 0x0A
+        let atLineEnd = !endsWithNewline && NSMaxRange(sel) < ns.length && ns.character(at: NSMaxRange(sel)) == 0x0A
+        let textAfter = !endsWithNewline && NSMaxRange(sel) < ns.length && !atLineEnd
+        // 表格、分隔线、折叠块后面补的空段落只在文末才要
+        switch blocks.last {
+        case .table?, .rule?, .details?:
+            if NSMaxRange(sel) < ns.length, rendered.string.hasSuffix("\n\n") { rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1)) }
+        default: break
+        }
+        if isBlock, atLineEnd {
+            writeRange.length += 1   // 连这一行的换行一起换掉：整段内容用自己的换行结尾（表格最后一格的换行不能换成正文的）
+        } else if rendered.string.hasSuffix("\n"), !endsWithNewline, !(isBlock && textAfter) {
+            rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1))
+        }
+        if isBlock, textBefore {
+            rendered.insert(NSAttributedString(string: "\n", attributes: newlineAttributes(at: sel.location - 1)), at: 0)
+        }
+        if isBlock, para[DMKey.inDetails] != nil { RichBridge.markInDetails(rendered) }   // 留在折叠块里
+        // 只是一段文字：照所在段落的样式（表格一格、标题、列表、折叠块），不把那一段改成正文
+        if !isBlock { rendered = NSMutableAttributedString(attributedString: fitted(rendered, to: para)) }
+        replace(writeRange, with: rendered, caret: writeRange.location + rendered.length)
+        refreshTypingAttributes()
+    }
+
+    /// 选区里有没有译文会丢掉的内容：链接、公式、图片、行内代码
+    func selectionHasRichTokens(_ sel: NSRange) -> Bool {
+        guard let storage = textStorage, NSMaxRange(sel) <= storage.length else { return false }
+        var found = false
+        storage.enumerateAttributes(in: sel, options: []) { a, _, stop in
+            if [NSAttributedString.Key.attachment, .link, DMKey.link, DMKey.math, DMKey.image, DMKey.inlineCode].contains(where: { a[$0] != nil }) {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    /// 译文换掉选区：译文第几行换掉选区里第几段的字，段落之间的换行、待办的“☐ ”、提示框标题、分隔线、公式块都照原样留着，
+    /// 不会把两段并成一段、把表格两格并成一格。译文行数少了，后面几段留着原文；多了，多出的几行用段内换行接在最后一段
+    func replaceSelection(_ sel: NSRange, withTranslation translated: String) {
+        guard let storage = textStorage, sel.length > 0, NSMaxRange(sel) <= storage.length else { return }
+        let ns = storage.string as NSString
+        var pieces: [NSRange] = []   // 每一段在选区里的字（不含换行、待办方框）
+        var loc = sel.location
+        repeat {
+            let p = ns.paragraphRange(for: NSRange(location: loc, length: 0))
+            var start = max(p.location, sel.location)
+            var end = min(NSMaxRange(p), NSMaxRange(sel))
+            if end > start, ns.character(at: end - 1) == 0x0A { end -= 1 }
+            if case .task = RichBridge.kind(of: storage.attributes(at: p.location, effectiveRange: nil)) { start = min(max(start, p.location + 2), end) }
+            pieces.append(NSRange(location: start, length: end - start))
+            loc = NSMaxRange(p)
+        } while loc < NSMaxRange(sel)
+        var lines = translated.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        while lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
+        if lines.count > pieces.count { lines[pieces.count - 1] = lines[(pieces.count - 1)...].joined(separator: "\u{2028}") }
+        let out = NSMutableAttributedString()
+        var cursor = sel.location
+        for (i, piece) in pieces.enumerated() {
+            out.append(storage.attributedSubstring(from: NSRange(location: cursor, length: piece.location - cursor)))
+            cursor = NSMaxRange(piece)
+            let a = piece.location < storage.length ? storage.attributes(at: piece.location, effectiveRange: nil) : typingAttributes
+            let kind = RichBridge.kind(of: a)
+            guard i < lines.count, a[DMKey.callout] == nil, kind != .raw, kind != .rule else {
+                out.append(storage.attributedSubstring(from: piece))
+                continue
+            }
+            var line = lines[i]
+            if case .task = kind {
+                for box in [RichStyle.taskTodo, RichStyle.taskDone] where line.hasPrefix(box) {
+                    line = String(line.dropFirst(box.count)).trimmingCharacters(in: .whitespaces)
+                }
+            }
+            out.append(NSAttributedString(string: line, attributes: RichStyle.plainTextLook(a)))
+        }
+        out.append(storage.attributedSubstring(from: NSRange(location: cursor, length: NSMaxRange(sel) - cursor)))
+        replace(sel, with: out, caret: sel.location + out.length)
+        refreshTypingAttributes()
+    }
+}

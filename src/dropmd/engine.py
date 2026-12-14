@@ -104,7 +104,8 @@ def run(args: list[str]) -> int:
         os.setpgid(0, 0)
     out = _Out()
     cmd = args[0] if args else ""
-    print(f"===== {datetime.datetime.now():%Y-%m-%d %H:%M:%S} dropmd-engine {' '.join(args)}", file=sys.stderr, flush=True)
+    with contextlib.suppress(OSError):   # 磁盘满时写日志失败不应中断引擎启动
+        print(f"===== {datetime.datetime.now():%Y-%m-%d %H:%M:%S} dropmd-engine {' '.join(args)}", file=sys.stderr, flush=True)
     if cmd == "status":
         return _status(out, args[1:])
     if cmd == "convert":

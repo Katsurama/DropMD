@@ -46,6 +46,8 @@ jobs:
       contents: write  # 仅用于填写了版本号时创建 Release 并上传 .dmg / .zip
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: 选择 Xcode（优先最新的 Xcode 27，以启用 Liquid Glass 与 macOS 27 SDK）
         run: |

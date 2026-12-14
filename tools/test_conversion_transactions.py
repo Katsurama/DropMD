@@ -402,6 +402,39 @@ if src.read_bytes() == b'warn':
         self.assertEqual(self.exported_image().read_bytes(), b"hi")
         self.assert_no_stage()
 
+    def test_prunes_only_stale_staging_dirs(self):
+        old = time.time() - 2 * 86400
+        stale = self.root / ".dropmd-stale"
+        stale.mkdir()
+        (stale / "output.md").write_text("partial")
+        os.utime(stale, (old, old))
+
+        fresh = self.root / ".dropmd-fresh"
+        fresh.mkdir()
+        (fresh / "output.md").write_text("active")
+        hours = time.time() - 3 * 3600
+        os.utime(fresh, (hours, hours))
+
+        real = self.root / "real_dir"
+        real.mkdir()
+        (real / "keep.txt").write_text("keep")
+        os.utime(real, (old, old))
+        link = self.root / ".dropmd-link"
+        link.symlink_to(real, target_is_directory=True)
+        os.utime(link, (old, old), follow_symlinks=False)
+
+        reg = self.root / ".dropmd-file"
+        reg.write_text("keep")
+        os.utime(reg, (old, old))
+
+        self.run_markitdown()
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.is_dir())
+        self.assertEqual((fresh / "output.md").read_text(), "active")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual((real / "keep.txt").read_text(), "keep")
+        self.assertTrue(reg.is_file())
+
 
 class NetguardTests(unittest.TestCase):
     def setUp(self):
@@ -528,7 +561,7 @@ struct RetryCancelTest {
         let d1 = ModelDownloader()
         let b1 = AttemptCounter()
         let task1 = Task {
-            try await d1.withRetry("test") {
+            try await d1.withRetry {
                 _ = b1.inc()
                 throw ModelDownloader.DownloadError.http(429, "test")
             }
@@ -554,7 +587,7 @@ struct RetryCancelTest {
         let d2 = ModelDownloader()
         let b2 = AttemptCounter()
         let task2 = Task {
-            try await d2.withRetry("test") {
+            try await d2.withRetry {
                 _ = b2.inc()
                 throw ModelDownloader.DownloadError.http(503, "test")
             }

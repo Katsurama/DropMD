@@ -132,6 +132,10 @@ check(releaseNotes(notes, language: "en") == "## DropMD 1.0\n\n- English\n\n---\
 check(releaseNotes(notes, language: "ja").contains("- 日本語") && !releaseNotes(notes, language: "ja").contains("English"), "更新说明：日文")
 check(releaseNotes(notes, language: "zh-Hant").contains("- 中文"), "更新说明：没有繁体时用中文")
 check(releaseNotes("- 只有中文", language: "en") == "- 只有中文", "更新说明：没有英文时用中文")
+let crlfNotes = "## DropMD 1.0\r\n\r\n- 中文\r\n\r\n**English**\r\n- English\r\n"
+check(releaseNotes(crlfNotes, language: "en") == "## DropMD 1.0\n\n- English", "更新说明：CRLF 换行切出英文")
+let crNotes = "## DropMD 1.0\r\r- 中文\r\r**English**\r- English\r"
+check(releaseNotes(crNotes, language: "en") == "## DropMD 1.0\n\n- English", "更新说明：CR 换行切出英文")
 
 // 引擎日志：接在后面写，不清空上次的；超过 1 MB 才清空
 do {
@@ -183,6 +187,9 @@ do {
 check(releaseNoteLines("## DropMD 1.0.0\n\n- 表格可以删行\n  - 选中整行按退格\n* 右键菜单\n普通的一行 - 不是列表") ==
       [.heading("DropMD 1.0.0"), .blank, .bullet(level: 0, text: "表格可以删行"), .bullet(level: 1, text: "选中整行按退格"),
        .bullet(level: 0, text: "右键菜单"), .text("普通的一行 - 不是列表")], "更新说明拆成行")
+check(releaseNoteLines("## DropMD 1.0.0\r\n\r\n- 项\r\n普通行") ==
+      [.heading("DropMD 1.0.0"), .blank, .bullet(level: 0, text: "项"), .text("普通行")], "更新说明拆成行：CRLF 空行识别为 blank")
+check(releaseNoteLines("A\r\rB") == [.text("A"), .blank, .text("B")], "更新说明拆成行：CR 空行识别为 blank")
 
 // 首次启动是否询问自动检查更新：只有未保存 autoCheckUpdates 且配置了更新来源时才询问
 do {

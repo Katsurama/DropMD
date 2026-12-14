@@ -3,17 +3,19 @@ import Foundation
 // 段落模型 → Markdown 文本
 
 extension MarkdownCodec {
-    static func serialize(_ blocks: [MDBlock]) -> String {
-        let all = parts(blocks)
+    static func serialize(_ blocks: [MDBlock], breaks: String = "<br>") -> String {
+        let all = parts(blocks, breaks: breaks)
         return all.isEmpty ? "" : all.map { $0.separator + $0.text }.joined() + "\n"
     }
 
     /// 保存：和原文 base 比较，没改过的块照抄原文（写法、空行都不变），只有改过的才按标准写法写。
     /// base 可以是上次写回的结果，所以每次写回都能用
     static func serialize(_ blocks: [MDBlock], preserving base: String) -> String {
-        let new = parts(blocks)
+        let breaks = hardBreakStyle(base)
+        let paren = usesParenOrdered(base)
+        let new = parts(blocks, breaks: breaks)
         let old = parseWithSource(base)
-        let oldParts = parts(old.blocks)
+        let oldParts = parts(emojiBoldLikeEditor(old.blocks), breaks: breaks)
         // 分隔也要比：两段引用合成一段、一段拆成两段时文字不变，只有中间的空行变了
         if new.map({ $0.separator + "\u{0}" + $0.text }) == oldParts.map({ $0.separator + "\u{0}" + $0.text }) { return base }
         // 每一块属于哪段原文；一段原文解析出几块时，要整段都没改才能照抄
@@ -60,11 +62,11 @@ extension MarkdownCodec {
                     out += new[k].separator
                 }
                 out += startsAt[k] != nil ? old.lines[lines].joined(separator: "\n")
-                    : keepingDelimiter(new[k].text, Array(old.lines[lines]), blocks[new[k].block])
+                    : keepingDelimiter(new[k].text, Array(old.lines[lines]), blocks[new[k].block], paren: paren)
                 prevGroup = group
                 k += startsAt[k]?.count ?? 1
             } else {
-                out += new[k].separator + new[k].text
+                out += new[k].separator + keepingParen(new[k].text, blocks[new[k].block], paren)
                 prevGroup = nil
                 k += 1
             }
@@ -86,8 +88,28 @@ extension MarkdownCodec {
         return base.hasPrefix("\u{FEFF}") ? "\u{FEFF}" + out : out
     }
 
-    /// 改了表格里的字：分隔行的对齐没变时照原文写法（|---| 不改成 | --- |）
-    private static func keepingDelimiter(_ text: String, _ oldLines: [String], _ block: MDBlock) -> String {
+    /// 改了一块里的字：表格分隔行、代码块的 ~~~ 围栏和缩进写法、1) 编号照原文写法（|---| 不改成 | --- |）
+    private static func keepingDelimiter(_ text: String, _ oldLines: [String], _ block: MDBlock, paren: Bool) -> String {
+        if case .line(let l) = block {
+            let text = keepingParen(text, block, paren)
+            // 列表项照原文的缩进（4 格、Tab）：只改了一项时还和旁边的项对齐，读回来层级不变
+            guard l.kind.listDepth != nil, let first = oldLines.first else { return text }
+            let oldIndent = String(first.prefix { $0 == " " || $0 == "\t" }), newIndent = String(text.prefix { $0 == " " })
+            guard oldIndent != newIndent else { return text }
+            return text.components(separatedBy: "\n").map { $0.hasPrefix(newIndent) ? oldIndent + $0.dropFirst(newIndent.count) : $0 }.joined(separator: "\n")
+        }
+        if case .code(let lang, let lines, nil) = block, let first = oldLines.first, !lines.isEmpty, lines != [""] {
+            if first.trimmingCharacters(in: .whitespaces).hasPrefix("~~~") {
+                let fence = String(repeating: "~", count: max(3, (lines.map { longestRun(of: "~", in: $0) }.max() ?? 0) + 1))
+                return fence + lang + "\n" + lines.joined(separator: "\n") + "\n" + fence
+            }
+            // 缩进写的代码块：首尾不能是空行（读的时候会去掉）
+            let blank = { (l: String) in l.trimmingCharacters(in: .whitespaces).isEmpty }
+            if first.hasPrefix("    ") || first.hasPrefix("\t"), lang.isEmpty, !blank(lines[0]), !blank(lines[lines.count - 1]) {
+                return lines.map { $0.isEmpty ? "" : "    " + $0 }.joined(separator: "\n")
+            }
+            return text
+        }
         guard case .table = block, oldLines.count > 1 else { return text }
         var lines = text.components(separatedBy: "\n")
         guard lines.count > 1,
@@ -95,6 +117,69 @@ extension MarkdownCodec {
         else { return text }
         lines[1] = oldLines[1]
         return lines.joined(separator: "\n")
+    }
+
+    /// 原文段内换行（硬换行）的写法：行尾 \、行尾两个空格还是 <br>，照用得多的那种；都没有时用 <br>
+    static func hardBreakStyle(_ base: String) -> String {
+        var slash = 0, spaces = 0, html = 0
+        let lines = proseLines(base)
+        for (i, line) in lines.enumerated() {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty || t.hasPrefix("|") { continue }   // 表格里只能写 <br>，不算
+            html += brTag.numberOfMatches(in: line, range: NSRange(location: 0, length: (line as NSString).length))
+            guard i + 1 < lines.count, !lines[i + 1].trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            if line.hasSuffix("  ") { spaces += 1 } else if line.hasSuffix("\\"), !line.hasSuffix("\\\\") { slash += 1 }
+        }
+        guard slash + spaces > html else { return "<br>" }
+        return slash >= spaces ? "\\" : "  "
+    }
+
+    private static let brTag = try! NSRegularExpression(pattern: #"<br\s*/?>"#, options: .caseInsensitive)
+
+    /// 原文各行，代码里的行（``` / ~~~ 围栏里、空行后缩进 4 格的）换成空行：只看正文的写法
+    private static func proseLines(_ base: String) -> [String] {
+        var out: [String] = []
+        var fence: (mark: Character, count: Int)?
+        var indented = false
+        for raw in base.components(separatedBy: "\n") {
+            let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
+            let t = line.trimmingCharacters(in: .whitespaces)
+            let previousBlank = out.last?.isEmpty ?? true
+            if let f = fence {
+                if t.count >= f.count, t.allSatisfy({ $0 == f.mark }) { fence = nil }
+                out.append("")
+                continue
+            }
+            if let c = t.first, c == "`" || c == "~", t.prefix(while: { $0 == c }).count >= 3 {
+                fence = (c, t.prefix(while: { $0 == c }).count)
+                out.append("")
+                continue
+            }
+            if line.hasPrefix("    ") || line.hasPrefix("\t") {
+                indented = indented || previousBlank
+            } else if !t.isEmpty {
+                indented = false
+            }
+            out.append(indented ? "" : line)
+        }
+        return out
+    }
+
+    /// 原文的有序列表都写成 1)（没有 1.）
+    static func usesParenOrdered(_ base: String) -> Bool {
+        var paren = 0, dot = 0
+        for line in proseLines(base) {
+            guard let r = line.range(of: #"^[ \t]*[0-9]{1,9}[.)]([ \t]|$)"#, options: .regularExpression) else { continue }
+            if line[r].contains(")") { paren += 1 } else { dot += 1 }
+        }
+        return paren > 0 && dot == 0
+    }
+
+    /// 原文的有序列表都写成 1) 时，改过的、新加的项也写成 1)，否则 GitHub 当成另一个列表。
+    /// shortcut: 1. 和 1) 混用的文档照旧写 1.，要分开记每个列表的写法时再改
+    private static func keepingParen(_ text: String, _ block: MDBlock, _ paren: Bool) -> String {
+        guard paren, case .line = block, let dot = text.range(of: #"^ *[0-9]+\."#, options: .regularExpression) else { return text }
+        return text.replacingCharacters(in: text.index(before: dot.upperBound)..<dot.upperBound, with: ")")
     }
 
     private static func sameKind(_ a: MDBlock, _ b: MDBlock) -> Bool {
@@ -164,7 +249,7 @@ extension MarkdownCodec {
     }
 
     /// 按标准写法写出的每一块：前面的分隔、文字、是第几个 block（内容为空的块没有）
-    private static func parts(_ blocks: [MDBlock]) -> [(separator: String, text: String, block: Int)] {
+    private static func parts(_ blocks: [MDBlock], breaks: String = "<br>") -> [(separator: String, text: String, block: Int)] {
         var out: [(separator: String, text: String, block: Int)] = []
         var prev: MDBlock?
         var numbering = MDNumbering()
@@ -202,7 +287,7 @@ extension MarkdownCodec {
                     indent = d == 0 ? 0 : d - 1 < contentCols.count ? contentCols[d - 1] : (contentCols.last ?? 0) + 2
                     contentCols = Array(contentCols.prefix(d)) + [indent + (line.kind.isOrdered ? "\(number).".count + 1 : 2)]
                 }
-                text = render(line, number: number, indent: indent)
+                text = render(line, number: number, indent: indent, breaks: breaks)
             case .code(let lang, let lines, _):
                 // 语言那一行里有反引号时（原文是 ~~~ 围栏）不能用 ``` 围栏，否则读回来不是代码块
                 let mark: Character = lang.contains("`") ? "~" : "`"
@@ -219,7 +304,7 @@ extension MarkdownCodec {
             case .rule:
                 text = "---"
             case .details(let summary, let body, let open):
-                let inner = serialize(body).trimmingCharacters(in: .newlines)
+                let inner = serialize(body, breaks: breaks).trimmingCharacters(in: .newlines)
                 let title = summary.replacingOccurrences(of: "&", with: "&amp;")
                     .replacingOccurrences(of: "<", with: "&lt;")
                     .replacingOccurrences(of: ">", with: "&gt;")
@@ -255,10 +340,12 @@ extension MarkdownCodec {
         return "\n\n"
     }
 
-    private static func render(_ line: MDLine, number: Int, indent: Int) -> String {
+    private static func render(_ line: MDLine, number: Int, indent: Int, breaks: String) -> String {
+        // 能分行的段落：段内换行照原文写法写成行尾的 \ 或两个空格
+        func lines(_ runs: [MDRun]) -> String { hardBreaks(keepingBreaks(inline(runs, hardBreak: hardBreakMark)), breaks) }
         switch line.kind {
         case .body:
-            let body = keepingBreaks(inline(line.runs))
+            let body = lines(droppingLeadingBreaks(line.runs))
             return body.isEmpty ? "&nbsp;" : body   // 空段落用 &nbsp; 保留
         case .heading(let level):
             var body = oneLine(inline(line.runs, heading: true))
@@ -269,14 +356,14 @@ extension MarkdownCodec {
             }
             return String(repeating: "#", count: min(max(level, 1), 6)) + (body.isEmpty ? "" : " " + body)
         case .quote:
-            let body = oneLine(inline(line.runs))
+            let body = oneLine(inline(droppingLeadingBreaks(line.runs)))
             return body.isEmpty ? ">" : "> " + body
         case .bullet:
-            return item(indent, "-", keepingBreaks(inline(line.runs)))
+            return item(indent, "-", lines(line.runs))
         case .ordered:
-            return item(indent, "\(number).", keepingBreaks(inline(line.runs)))
+            return item(indent, "\(number).", lines(line.runs))
         case .task(_, let done):
-            return item(indent, (line.start.map { "\($0)." } ?? "-") + (done ? " [x]" : " [ ]"), keepingBreaks(inline(line.runs)))
+            return item(indent, (line.start.map { "\($0)." } ?? "-") + (done ? " [x]" : " [ ]"), lines(line.runs))
         }
     }
 
@@ -284,7 +371,74 @@ extension MarkdownCodec {
     private static func keepingBreaks(_ s: String) -> String {
         let lines = s.components(separatedBy: "\n")
         var out = lines[0]
-        for l in lines.dropFirst() { out += (startsBlock(l) || isSetextUnderline(l) ? " " : "\n") + l }
+        for l in lines.dropFirst() { out += (startsBlock(l) || isSetextUnderline(l) || isTableDelimiter(l) ? " " : "\n") + l }
+        return out
+    }
+
+    private static let hardBreakMark = "\u{E002}"
+
+    /// 正文、引用开头的段内换行去掉：<br> 开头的一行读回来是原样显示的 HTML
+    private static func droppingLeadingBreaks(_ runs: [MDRun]) -> [MDRun] {
+        var runs = runs
+        while let first = runs.first, !first.literal, !first.code, first.image == nil {
+            let rest = first.text.drop { $0 == "\u{2028}" || $0.isWhitespace }
+            if !rest.isEmpty { runs[0].text = String(rest); break }
+            runs.removeFirst()
+        }
+        return runs
+    }
+
+    /// 表情符号用表情字体显示，没有粗体：编辑器读回来时，前后最近的普通文字都是粗体才算粗体（emoji：表情片段的位置）
+    static func applyEmojiBold(_ runs: inout [MDRun], emoji: Set<Int>) {
+        for i in emoji.sorted() {
+            let before = runs[..<i].indices.last(where: { !emoji.contains($0) })
+            let after = runs[(i + 1)...].indices.first(where: { !emoji.contains($0) })
+            runs[i].bold = before.map { runs[$0].bold } == true && after.map { runs[$0].bold } == true
+        }
+    }
+
+    /// 原文的块照编辑器读回来的样子算表情的粗体，比较时 **🔄重点**、**a**🔄**b** 这种没改过的写法不算改过
+    private static func emojiBoldLikeEditor(_ blocks: [MDBlock]) -> [MDBlock] {
+        func isEmoji(_ c: Character) -> Bool { c.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0 == "\u{FE0F}" } }
+        func fix(_ runs: [MDRun]) -> [MDRun] {
+            var out: [MDRun] = [], emoji: Set<Int> = []
+            for r in runs {
+                guard !r.literal, r.image == nil, r.text.contains(where: isEmoji) else { out.append(r); continue }
+                var start = r.text.startIndex
+                while start < r.text.endIndex {
+                    let e = isEmoji(r.text[start])
+                    let end = r.text[start...].firstIndex(where: { isEmoji($0) != e }) ?? r.text.endIndex
+                    var piece = r
+                    piece.text = String(r.text[start..<end])
+                    if e { emoji.insert(out.count) }
+                    out.append(piece)
+                    start = end
+                }
+            }
+            applyEmojiBold(&out, emoji: emoji)
+            return out
+        }
+        return blocks.map { b in
+            switch b {
+            case .line(var l): l.runs = fix(l.runs); return .line(l)
+            case .table(let rows, let align): return .table(rows.map { $0.map(fix) }, align: align)
+            case .details(let summary, let body, let open): return .details(summary: summary, body: emojiBoldLikeEditor(body), open: open)
+            default: return b
+            }
+        }
+    }
+
+    /// 段内换行写成 style（行尾 \ 或两个空格再换行）；在行首、段末，或下一行会被读成列表、标题、表格分隔行等时，写成 <br>
+    private static func hardBreaks(_ s: String, _ style: String) -> String {
+        let pieces = s.components(separatedBy: hardBreakMark)
+        var out = pieces[0]
+        for piece in pieces.dropFirst() {
+            let next = String(piece.prefix { $0 != "\n" })
+            let current = out.lastIndex(of: "\n").map { out[out.index(after: $0)...] } ?? out[...]
+            let asLine = style != "<br>" && !current.trimmingCharacters(in: .whitespaces).isEmpty && !next.trimmingCharacters(in: .whitespaces).isEmpty
+                && !startsBlock(next) && !isSetextUnderline(next) && !isTableDelimiter(next)
+            out += (asLine ? style + "\n" : "<br>") + piece
+        }
         return out
     }
 
@@ -365,9 +519,25 @@ extension MarkdownCodec {
     }
 
     /// 标题和表头本身就是粗体，其中的粗体不再单独标记
-    static func inline(_ runs: [MDRun], heading: Bool = false, inCell: Bool = false) -> String {
+    private struct InlineKey: Hashable { let runs: [MDRun], heading: Bool, inCell: Bool, hardBreak: String }
+    private static let inlineLock = NSLock()
+    private static var inlineCache: [InlineKey: String] = [:]
+
+    /// 每次写回都要把整篇每一段重写一遍和原文比：同样的一段记下结果，长文档里不用每段重新解析好几遍
+    static func inline(_ runs: [MDRun], heading: Bool = false, inCell: Bool = false, hardBreak: String = "<br>") -> String {
+        let key = InlineKey(runs: runs, heading: heading, inCell: inCell, hardBreak: hardBreak)
+        if let hit = inlineLock.withLock({ inlineCache[key] }) { return hit }
+        let text = uncachedInline(runs, heading: heading, inCell: inCell, hardBreak: hardBreak)
+        inlineLock.withLock {
+            if inlineCache.count >= 20_000 { inlineCache.removeAll(keepingCapacity: true) }
+            inlineCache[key] = text
+        }
+        return text
+    }
+
+    private static func uncachedInline(_ runs: [MDRun], heading: Bool, inCell: Bool, hardBreak: String) -> String {
         // 先试不加多余反斜杠的写法：读回来和原来一样才用（*.md、单独的 _、== 不必转义），否则用保守写法
-        let light = render(runs, heading: heading, inCell: inCell, minimal: true)
+        let light = render(runs, heading: heading, inCell: inCell, minimal: true, hardBreak: hardBreak)
         // 原样文字（脚注编号、HTML 标签等）只比文字：单页里脚注显示成上标、提示框标题显示成粗体，这些不算格式
         func plain(_ r: MDRun) -> MDRun {
             if r.literal { return MDRun(text: r.text, literal: true, link: r.link, title: r.link == nil ? nil : r.title) }
@@ -375,12 +545,12 @@ extension MarkdownCodec {
             if heading { r.bold = false }
             return r
         }
-        let back = merged(MarkdownCodec.parseInline(light).map(plain), mergeLiterals: true)
+        let back = merged(MarkdownCodec.parseInline(hardBreak == "<br>" ? light : light.replacingOccurrences(of: hardBreak, with: "<br>")).map(plain), mergeLiterals: true)
         let want = merged(runs.map(plain), mergeLiterals: true)
-        return back == want ? light : render(runs, heading: heading, inCell: inCell, minimal: false)
+        return back == want ? light : render(runs, heading: heading, inCell: inCell, minimal: false, hardBreak: hardBreak)
     }
 
-    private static func render(_ runs: [MDRun], heading: Bool, inCell: Bool, minimal: Bool) -> String {
+    private static func render(_ runs: [MDRun], heading: Bool, inCell: Bool, minimal: Bool, hardBreak: String) -> String {
         var out = ""
         var open: [Mark] = []
         var pending = ""   // 尚未输出的空白：标记不能紧挨空白，需要把空白移到标记外面
@@ -401,7 +571,8 @@ extension MarkdownCodec {
             }
         }
 
-        let parts = merged(runs)
+        // 标题、表头里的粗体不写：先去掉再合并，个别字（换了显示字体的）不是粗体时也不会把一段拆开、多加转义
+        let parts = merged(heading ? runs.map { var r = $0; r.bold = false; return r } : runs)
         // $ 只在这一段真有公式写法时才转义，$99、$5 和 $10 照原文
         let plain = parts.filter { !$0.literal && !$0.code && $0.image == nil }.map(\.text).joined()
         let dollarIsRisky = plain.contains("$")
@@ -458,9 +629,8 @@ extension MarkdownCodec {
             pending = trail
         }
         transition([])
-        // 段内换行写成 <br>
-        // 段内换行（\u{2028}）也算空白：先换成 <br> 再去首尾空白，否则段末的 <br> 被去掉
-        return (out + pending).replacingOccurrences(of: "\u{2028}", with: "<br>")
+        // 段内换行（\u{2028}）也算空白：先换成 <br> 再去首尾空白，否则段首、段末的 <br> 被去掉
+        return (out + pending).replacingOccurrences(of: "\u{2028}", with: hardBreak)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #" +\n"#, with: "\n", options: .regularExpression)   // 换行前的空格会变成强制换行
     }

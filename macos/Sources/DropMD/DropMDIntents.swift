@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 enum DropMDIntentError: LocalizedError, CustomLocalizedStringResourceConvertible {
     case conversionFailed(String)
     case documentOpen
+    case notWritable
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +15,8 @@ enum DropMDIntentError: LocalizedError, CustomLocalizedStringResourceConvertible
             return message
         case .documentOpen:
             return String(localized: "这个文件正在 DropMD 中打开，请先保存并关闭后再追加。")
+        case .notWritable:
+            return String(localized: "这个文件不能写入（可能是只读或没有权限），没有追加任何内容。")
         }
     }
 
@@ -70,31 +73,27 @@ struct AppendToMarkdownFileIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> {
         let addition = text.trimmingCharacters(in: .newlines)
-        if let url = file.fileURL, FileManager.default.isWritableFile(atPath: url.path) {
+        if let url = file.fileURL {
+            guard FileManager.default.isWritableFile(atPath: url.path) else {
+                throw DropMDIntentError.notWritable
+            }
             // 文件正开着：直接改磁盘，窗口下次保存会用旧内容盖掉追加的文字
             if NSDocumentController.shared.documents.contains(where: { $0.fileURL?.standardizedFileURL.resolvingSymlinksInPath() == url.standardizedFileURL.resolvingSymlinksInPath() }) {
                 throw DropMDIntentError.documentOpen
             }
             let rawData = try Data(contentsOf: url)
             var doc = rawData.isEmpty ? MarkdownDocument(text: "") : try MarkdownDocument(data: rawData)
-            doc.text = append(addition, to: doc.text)
+            doc.text = MarkdownDocument.appending(addition, to: doc.text)
             let outData = doc.data()
             try MarkdownDocument.write(outData, over: url)
             let name = url.lastPathComponent
             return .result(value: IntentFile(data: outData, filename: name, type: .markdownText))
         }
         var doc = file.data.isEmpty ? MarkdownDocument(text: "") : try MarkdownDocument(data: file.data)
-        doc.text = append(addition, to: doc.text)
+        doc.text = MarkdownDocument.appending(addition, to: doc.text)
         let outData = doc.data()
         let name = file.filename.isEmpty ? "document.md" : file.filename
         return .result(value: IntentFile(data: outData, filename: name, type: .markdownText))
-    }
-
-    private func append(_ addition: String, to existing: String) -> String {
-        guard !addition.isEmpty else { return existing }
-        if existing.isEmpty { return addition + "\n" }
-        let separator = existing.hasSuffix("\n\n") ? "" : existing.hasSuffix("\n") ? "\n" : "\n\n"
-        return existing + separator + addition + "\n"
     }
 }
 
@@ -156,13 +155,11 @@ struct ConvertFileToMarkdownIntent: AppIntent {
             ],
         ]
         let reqData = try JSONSerialization.data(withJSONObject: payload)
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
         let errorHolder = IntentErrorHolder()
         let engine = Engine()
         let status = try await withTaskCancellationHandler {
             try await engine.run(["convert"], input: reqData) { lineData in
-                if let ev = try? decoder.decode(Engine.Event.self, from: lineData),
+                if let ev = Engine.decodeEvent(lineData),
                    ev.event == "result", ev.ok == false {
                     errorHolder.record(ev.info)
                 }

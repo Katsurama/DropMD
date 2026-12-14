@@ -4,7 +4,7 @@ import Foundation
 // 只依赖 Foundation（不依赖 AppKit），可以单独测试。
 
 /// 一段样式相同的文字
-struct MDRun: Equatable {
+struct MDRun: Hashable {
     var text: String = ""
     var bold = false
     var italic = false
@@ -331,11 +331,12 @@ enum MarkdownCodec {
                 }
                 i += 1
                 // 紧接着的续行属于这一项，换行保留
+                var itemLines = [content]
                 while i < lines.count && !isBlank(lines[i]) && groups(listPattern, lines[i]) == nil && !startsBlock(lines[i]) {
-                    content += "\n" + lines[i].trimmingCharacters(in: .whitespaces)
+                    itemLines.append(lines[i])
                     i += 1
                 }
-                var item = MDLine(kind: kind, runs: parseInline(content))
+                var item = MDLine(kind: kind, runs: inlineLines(itemLines, soft: "\n"))
                 if m[2].first?.isNumber == true { item.start = Int(m[2].dropLast()) }   // 编号待办（1. [ ]）也记下编号
                 blocks.append(.line(item))
                 continue
@@ -466,30 +467,8 @@ enum MarkdownCodec {
                 kind = .heading(m[1].hasPrefix("=") ? 1 : 2)
                 i += 1
             }
-            // 行尾两个空格或反斜杠是强制换行，按 <br> 读入；其他换行在正文里原样保留（中文常这样分行），标题里合并为空格
-            let soft = kind == .body ? "\n" : " "
-            // 强制换行先放占位记号，解析后再看它落在哪：行内代码、原样文字里恢复原来的换行，其他地方才是 <br>
-            let slashBreak = "\u{E000}", spaceBreak = "\u{E001}"
-            var text = ""
-            for (k, part) in parts.enumerated() {
-                var t = part.trimmingCharacters(in: .whitespaces)
-                if k == parts.count - 1 { text += t; break }
-                // 行尾单数个反斜杠才是换行；双数个是转义后的普通反斜杠（如 C:\\）。反斜杠后面还有空格、Tab 时它是普通字符
-                if part.last == "\\", t.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 {
-                    t.removeLast()
-                    text += t + slashBreak
-                } else {
-                    text += t + (part.hasSuffix("  ") ? spaceBreak : soft)
-                }
-            }
-            let runs = parseInline(text).map { run -> MDRun in
-                var r = run
-                r.text = r.code || r.literal
-                    ? r.text.replacingOccurrences(of: slashBreak, with: "\\" + soft).replacingOccurrences(of: spaceBreak, with: soft)
-                    : r.text.replacingOccurrences(of: slashBreak, with: "\u{2028}").replacingOccurrences(of: spaceBreak, with: "\u{2028}")
-                return r
-            }
-            blocks.append(.line(MDLine(kind: kind, runs: runs)))
+            // 其他换行在正文里原样保留（中文常这样分行），标题里合并为空格
+            blocks.append(.line(MDLine(kind: kind, runs: inlineLines(parts, soft: kind == .body ? "\n" : " "))))
         }
         closeGroup()
         // 只在一串有序列表的第一项上记编号，且不是 1 时才记
@@ -840,7 +819,7 @@ enum MarkdownCodec {
         line.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    private static func isTableDelimiter(_ line: String) -> Bool {
+    static func isTableDelimiter(_ line: String) -> Bool {
         line.contains("-") && groups(tableDelimiterPattern, line) != nil
     }
 
@@ -852,6 +831,31 @@ enum MarkdownCodec {
     }
 
     /// 这一行是否开始一个新的块（用于判断段落在哪里结束）
+    /// 几行文字读成一段：行尾两个空格或单数个反斜杠是强制换行，按 <br> 读入；其他换行换成 soft
+    private static func inlineLines(_ parts: [String], soft: String) -> [MDRun] {
+        // 强制换行先放占位记号，解析后再看它落在哪：行内代码、原样文字里恢复原来的换行，其他地方才是 <br>
+        let slashBreak = "\u{E000}", spaceBreak = "\u{E001}"
+        var text = ""
+        for (k, part) in parts.enumerated() {
+            var t = part.trimmingCharacters(in: .whitespaces)
+            if k == parts.count - 1 { text += t; break }
+            // 行尾单数个反斜杠才是换行；双数个是转义后的普通反斜杠（如 C:\\）。反斜杠后面还有空格、Tab 时它是普通字符
+            if part.last == "\\", t.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 {
+                t.removeLast()
+                text += t + slashBreak
+            } else {
+                text += t + (part.hasSuffix("  ") ? spaceBreak : soft)
+            }
+        }
+        return parseInline(text).map { run -> MDRun in
+            var r = run
+            r.text = r.code || r.literal
+                ? r.text.replacingOccurrences(of: slashBreak, with: "\\" + soft).replacingOccurrences(of: spaceBreak, with: soft)
+                : r.text.replacingOccurrences(of: slashBreak, with: "\u{2028}").replacingOccurrences(of: spaceBreak, with: "\u{2028}")
+            return r
+        }
+    }
+
     static func isSetextUnderline(_ line: String) -> Bool {
         groups(setextPattern, line) != nil
     }

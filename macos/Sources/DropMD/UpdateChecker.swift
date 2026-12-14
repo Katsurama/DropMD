@@ -45,9 +45,10 @@ struct AppVersion: Comparable, CustomStringConvertible {
 /// “## 版本”和“---”各语言共用。要的语言没有就退回：繁体 → 中文，日文 → 英文 → 中文。
 func releaseNotes(_ body: String, language: String) -> String {
     let markers = ["**English**": "en", "**日本語**": "ja", "**繁體中文**": "zh-Hant"]
+    let normalized = body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     var section = "zh"
     var lines: [(section: String?, text: String)] = []   // section 为 nil：共用的行
-    for line in body.components(separatedBy: "\n") {
+    for line in normalized.components(separatedBy: "\n") {
         let t = line.trimmingCharacters(in: .whitespaces)
         if let s = markers[t] { section = s; continue }
         if t.hasPrefix("## ") || t == "---" { section = "zh"; lines.append((nil, line)); continue }
@@ -72,7 +73,8 @@ enum ReleaseNoteLine: Equatable {
 
 /// 把更新说明拆成一行一行（标题 ## 、列表 - * + ），列表项单独排版，折行时和上一行的字对齐
 func releaseNoteLines(_ notes: String) -> [ReleaseNoteLine] {
-    notes.components(separatedBy: "\n").map { line in
+    let normalized = notes.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    return normalized.components(separatedBy: "\n").map { line in
         let t = line.trimmingCharacters(in: .whitespaces)
         if t.isEmpty { return .blank }
         if let r = t.range(of: "^#{1,6} +", options: .regularExpression) {
@@ -89,16 +91,13 @@ struct ReleaseInfo: Decodable, Identifiable {
     struct Asset: Decodable {
         let name: String
         let url: URL   // 走 api.github.com 下载：github.com 的下载地址偶尔对小文件一直返回 504
-        let size: Int64
     }
 
     let tagName: String
-    let name: String?
     let body: String?
     let prerelease: Bool
     let draft: Bool
     let htmlUrl: URL
-    let publishedAt: String?
     let assets: [Asset]
 
     var id: String { tagName }
@@ -422,7 +421,7 @@ final class UpdateChecker: ObservableObject {
     }
 
     private func fetchChecksum(_ asset: ReleaseInfo.Asset) async throws -> String {
-        let (data, response) = try await URLSession.shared.data(for: assetRequest(asset), delegate: TaskCapture())
+        let (data, response) = try await URLSession.shared.data(for: assetRequest(asset))
         // 服务器出错时返回的是一页错误说明，不是校验值：按服务器错误报，不说“安装包校验失败”
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw UpdateError.http((response as? HTTPURLResponse)?.statusCode ?? 0)

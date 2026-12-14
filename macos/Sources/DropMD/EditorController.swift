@@ -178,6 +178,7 @@ final class EditorController: ObservableObject {
     @Published var translationPresented = false
     @Published var translationSourceText = ""
     var translationTargetRange: (inRich: Bool, range: NSRange)?
+    var translationStartVersion = 0
     @Published var documentTranslationRequest: DocumentTranslationRequest?
     var imagePlaygroundDelegate: AnyObject?
     /// 点窗口别处收起图乐园时留着它，再打开回到原来的页面；插入图片或取消后清掉
