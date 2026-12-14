@@ -694,6 +694,7 @@ enum RichBridge {
     }
 
     static func blocks(from storage: NSAttributedString) -> [MDBlock] {
+        MarkdownCodec.lacksBold = RichStyle.lacksBold   // 保存时和原文比较也按编辑器的字体算
         let ns = storage.string as NSString
         var seen: Set<String> = []
         var items: [Entry] = []

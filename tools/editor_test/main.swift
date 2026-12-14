@@ -4163,6 +4163,9 @@ do {
         let task2 = makeView("- [ ] Buy milk\n")
         task2.replaceSelection(NSRange(location: 0, length: 5), withAIMarkdown: "Buy\n\nOat", baseURL: nil)
         check("AI：连方框选中、返回两段，方框留着", "\(task2.string.hasPrefix("☐ "))", "true")
+        check("AI：三击选中整段改成标题", md(rewrite("Title\n\nBody\n", "Title\n", "# Title")), "# Title\n\nBody\n")
+        check("AI：三击选中标题改成二级标题", md(rewrite("# Title\n\nBody\n", "Title\n", "## Title")), "## Title\n\nBody\n")
+        check("AI：段首段内换行后返回两段，段内换行留着", "\(md(rewrite("a<br>b\n", "\u{2028}b", "b1\n\nb2")).hasPrefix("a<br>"))", "true")
         let summary = makeView("<details>\n<summary>Old title</summary>\n\nBody\n</details>\n")
         check("AI：折叠块标题的字不带粗体送出", summary.aiMarkdown(for: (summary.string as NSString).range(of: "Old")), "Old")
     }
@@ -4187,6 +4190,10 @@ do {
         check("译文：HTML 块照原样", md(translate("First\n\n<div align=\"center\">Hello</div>\n\nSecond\n", all, "第一\n你好\n第二")),
               "第一\n\n<div align=\"center\">Hello</div>\n\n第二\n")
         check("译文：丢了分隔线那行", md(translate("First\n\n---\n\nSecond\n", all, "第一\n第二")), "第一\n\n---\n\n第二\n")
+        check("译文：分隔线那行换成了译文也不丢字", md(translate("First\n\n---\n\nSecond\n", all, "第一\n第二A\n第二B")), "第一\n\n---\n\n第二A<br>第二B\n")
+        check("译文：空待办也换", md(translate("- [ ] First\n- [ ] \n- [ ] Third\n", all, "第一\n第二\n第三")), "- [ ] 第一\n- [ ] 第二\n- [ ] 第三\n")
+        check("译文：折叠块标题多出的行用空格接", md(translate("<details>\n<summary>Title</summary>\n\nBody\n</details>\n", { ($0 as NSString).range(of: "Title") }, "标题1\n标题2")),
+              "<details>\n<summary>标题1 标题2</summary>\n\nBody\n\n</details>\n")
         check("译文：只选到下一个待办的方框", md(translate("- [ ] First\n- [ ] Second\n", { _ in NSRange(location: 2, length: 7) }, "第一\n框")), "- [ ] 第一\n- [ ] Second\n")
     }
     // 文档属性：顶格的注释、中文键、带引号的键都留着
@@ -4226,12 +4233,20 @@ do {
     }
     // 表情在粗体边上、两段粗体中间：改别的段落时照原文
     for doc in ["🔄**重点**\n\n正文\n", "**重点**🔄\n\n正文\n", "- 🔥**Fast**\n\n正文\n", "[🔄](https://x.com)**b**\n\n正文\n",
-                "**a**🔄**b**\n\n正文\n", "**🔄重点**\n\n正文\n", "**a🔄*🔄*b** c\n\n正文\n", "**❤重点**\n\n正文\n", "**✔ Done**\n\n正文\n"] {
+                "**a**🔄**b**\n\n正文\n", "**🔄重点**\n\n正文\n", "**a🔄*🔄*b** c\n\n正文\n", "**❤重点**\n\n正文\n", "**✔ Done**\n\n正文\n",
+                "**★重点**\n\n正文\n", "**✓重点**\n\n正文\n", "**ℹ重点**\n\n正文\n", "**⏱重点**\n\n正文\n"] {
         let tv = makeView(doc)
         tv.setSelectedRange(NSRange(location: NSMaxRange((tv.string as NSString).range(of: "正文")), length: 0))
         type(tv, "X")
         check("表情粗体：改别处不动 \(doc.prefix(12).debugDescription)", MarkdownCodec.serialize(RichBridge.blocks(from: tv.textStorage!), preserving: doc),
               doc.replacingOccurrences(of: "正文", with: "正文X"))
+    }
+    // 有粗体字形的符号（★✓）改这一段时粗体照旧，两段粗体中间不加粗的照旧不加粗
+    for (doc, want) in [("**★重点**\n", "**★重点X**\n"), ("**a**★**b**\n", "**a**★**bX**\n"), ("**✓重点**\n", "**✓重点X**\n")] {
+        let tv = makeView(doc)
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length - 1, length: 0))
+        type(tv, "X")
+        check("符号粗体：改这一段 \(doc.debugDescription)", md(tv), want)
     }
     // 软换行后面按段内换行：存成 甲<br>乙，不在行首写 <br>
     do {

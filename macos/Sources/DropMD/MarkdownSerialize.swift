@@ -127,7 +127,7 @@ extension MarkdownCodec {
         for (i, line) in lines.enumerated() {
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.isEmpty || t.hasPrefix("|") { continue }   // 表格里只能写 <br>，不算
-            let prose = line.replacingOccurrences(of: #"`+[^`]*`+"#, with: "", options: .regularExpression)   // 行内代码里的 <br> 不算
+            let prose = line.replacingOccurrences(of: #"(`+)[^`].*?\1"#, with: "", options: .regularExpression)   // 行内代码里的 <br> 不算
             html += brTag.numberOfMatches(in: prose, range: NSRange(location: 0, length: (prose as NSString).length))
             guard i + 1 < lines.count, !lines[i + 1].trimmingCharacters(in: .whitespaces).isEmpty else { continue }
             if line.hasSuffix("  ") { spaces += 1 } else if line.hasSuffix("\\"), !line.hasSuffix("\\\\") { slash += 1 }
@@ -141,27 +141,29 @@ extension MarkdownCodec {
     /// 原文各行，代码里的行（``` / ~~~ 围栏里、空行后缩进 4 格的）换成空行：只看正文的写法
     private static func proseLines(_ base: String) -> [String] {
         var out: [String] = []
-        var fence: (mark: Character, count: Int)?
+        var fence: (mark: Character, count: Int, indent: Int)?
         var indented = false
         for raw in base.components(separatedBy: "\n") {
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             let t = line.trimmingCharacters(in: .whitespaces)
             let previousBlank = out.last?.trimmingCharacters(in: .whitespaces).isEmpty ?? true
-            let deep = line.hasPrefix("    ") || line.hasPrefix("\t")   // 缩进 4 格：不是围栏，空行后是缩进代码
+            // 行首缩进（Tab 算到下一个 4 的倍数）
+            let indent = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $1 == "\t" ? $0 + 4 - $0 % 4 : $0 + 1 }
             if let f = fence {
-                if !deep, t.count >= f.count, t.allSatisfy({ $0 == f.mark }) { fence = nil }
+                // 结束的围栏比开头的多缩进 4 格以上时是代码里的字
+                if indent < f.indent + 4, t.count >= f.count, t.allSatisfy({ $0 == f.mark }) { fence = nil }
                 out.append("")
                 continue
             }
-            if deep {
-                indented = indented || previousBlank
+            if indent >= 4 {
+                indented = indented || previousBlank   // 空行后缩进 4 格是缩进代码，列表项下面的是列表里的内容
             } else if !t.isEmpty {
                 indented = false
             }
             // ```foo``` 开头的一行是行内代码：反引号围栏后面不能再有反引号
-            if !deep, let c = t.first, c == "`" || c == "~", t.prefix(while: { $0 == c }).count >= 3,
+            if !indented, let c = t.first, c == "`" || c == "~", t.prefix(while: { $0 == c }).count >= 3,
                c == "~" || !t.drop(while: { $0 == c }).contains("`") {
-                fence = (c, t.prefix(while: { $0 == c }).count)
+                fence = (c, t.prefix(while: { $0 == c }).count, indent)
                 out.append("")
                 continue
             }
@@ -393,13 +395,15 @@ extension MarkdownCodec {
         return runs
     }
 
+    /// 显示时用的字体没有粗体的字（表情；编辑器里按实际字体判断 ❤✔ 这类，见 RichStyle.lacksBold）
+    nonisolated(unsafe) static var lacksBold: (Character) -> Bool = { c in
+        c.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0 == "\u{FE0F}" }
+    }
+
     /// 表情符号、❤✔ 这类符号用的字体没有粗体：前后最近的普通文字都是粗体才算粗体。
-    /// 编辑器读回来的（fontEmoji：用了表情字体的片段）和原文解析出来的都这样算，比较时 **🔄重点**、**❤a** 这种没改过的写法不算改过。
-    /// shortcut: ☀–➿ 一段符号一律这样算，字体其实有粗体时改过的那段会写成不加粗；要精确时按实际显示的字体判断
+    /// 编辑器读回来的（fontEmoji：用了表情字体的片段）和原文解析出来的都这样算，比较时 **🔄重点**、**❤a** 这种没改过的写法不算改过
     static func emojiBold(_ runs: [MDRun], fontEmoji: Set<Int> = []) -> [MDRun] {
-        func isEmoji(_ c: Character) -> Bool {
-            c.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0 == "\u{FE0F}" || (0x2600...0x27BF).contains($0.value) }
-        }
+        let isEmoji = lacksBold
         var out: [MDRun] = [], emoji: Set<Int> = []
         for (i, r) in runs.enumerated() {
             if fontEmoji.contains(i) { emoji.insert(out.count); out.append(r); continue }
@@ -438,7 +442,7 @@ extension MarkdownCodec {
     /// 段内换行写成 style（行尾 \ 或两个空格再换行）；在行首、段末，或下一行会被读成列表、标题、表格分隔行等时，写成 <br>
     private static func hardBreaks(_ s: String, _ style: String) -> String {
         // 换行后紧跟的段内换行：这一行已经断开，不再另起一行写 <br>（行首的 <br> 读回来是原样显示的 HTML）
-        let pieces = s.replacingOccurrences(of: "\n" + hardBreakMark, with: hardBreakMark).components(separatedBy: hardBreakMark)
+        let pieces = s.replacingOccurrences(of: "\n[ \t\n]*" + hardBreakMark, with: hardBreakMark, options: .regularExpression).components(separatedBy: hardBreakMark)
         var out = pieces[0]
         for piece in pieces.dropFirst() {
             let next = String(piece.prefix { $0 != "\n" })

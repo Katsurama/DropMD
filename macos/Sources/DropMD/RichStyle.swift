@@ -331,6 +331,26 @@ enum RichStyle {
     /// 正文字体：苹方。用系统字体时，汉字由系统临时替换成苹方，
     /// 标点有的被压成半宽、有的没有，顿号后面忽宽忽窄；直接用苹方，标点宽度一致。
     /// 编辑器显示时再按文档语言换成 MiSans、冠群等（DocLanguage.swift）。
+    /// 这个字在粗体正文里会不会落到没有粗体的备用字体上（❤✔ 用 Zapf Dingbats、表情用表情字体）
+    static func lacksBold(_ c: Character) -> Bool {
+        if c.isASCII { return false }
+        return lacksBoldLock.withLock {
+            if let hit = lacksBoldCache[c] { return hit }
+            let font = setBold(textFont(ofSize: bodySize), true)
+            var units = Array(String(c).utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: units.count)
+            var result = false
+            if !CTFontGetGlyphsForCharacters(font, &units, &glyphs, units.count) {
+                let fallback = CTFontCreateForString(font, String(c) as CFString, CFRange(location: 0, length: units.count)) as NSFont
+                result = !isBold(fallback)
+            }
+            lacksBoldCache[c] = result
+            return result
+        }
+    }
+    private static let lacksBoldLock = NSLock()
+    nonisolated(unsafe) private static var lacksBoldCache: [Character: Bool] = [:]
+
     static func textFont(ofSize size: CGFloat) -> NSFont {
         NSFont(name: "PingFangSC-Regular", size: size) ?? .systemFont(ofSize: size)
     }

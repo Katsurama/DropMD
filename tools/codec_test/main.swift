@@ -400,6 +400,18 @@ for (name, doc, want) in [("```foo``` 开头的行内代码不是围栏", "```fo
 }
 if MarkdownCodec.usesParenOrdered("```foo``` is code\n\n1) First\n2) Second\n") { print("ok   1) 编号：```foo``` 开头的行内代码不挡住") } else { failures += 1; print("FAIL 1) 编号：```foo``` 开头的行内代码挡住了") }
 checkKeep("缩进代码块第一行是 ~~~：改字后还是缩进写法", "Example:\n\n    ~~~hello\n    world\n", "Example:\n\n    ~~~helloX\n    world\n") { editCode(&$0, 1) }
+// 列表项下面缩进 4 格的围栏代码、两个反引号的行内代码也看对
+for (name, doc, want) in [("列表里缩进的围栏代码", "- outer\n  - inner\n    ```sh\n    cmd \\\n      --a \\\n      --b\n    ```\n\n甲<br>乙\n", "<br>"),
+                          ("编号列表里缩进的围栏代码", "10. item\n    ```sh\n    cmd \\\n      --a \\\n      --b\n    ```\n\n甲<br>乙\n", "<br>"),
+                          ("两个反引号的行内代码里的 <br>", "Use `` `<br>` `` for breaks.\n\n甲\\\n乙\n", "\\")] {
+    let got = MarkdownCodec.hardBreakStyle(doc)
+    if got == want { print("ok   硬换行写法：\(name)") } else { failures += 1; print("FAIL 硬换行写法：\(name) \(got.debugDescription)") }
+}
+if MarkdownCodec.usesParenOrdered("10) item\n    ```text\n    1. example\n    ```\n") { print("ok   1) 编号：列表里围栏代码中的 1. 不算") } else { failures += 1; print("FAIL 1) 编号：列表里围栏代码中的 1. 算进去了") }
+for text in ["a\n \u{2028}b", "a\n\n\u{2028}b"] {
+    let got = MarkdownCodec.serialize([body(text)], breaks: "<br>")
+    if got == "a<br>b\n" { print("ok   软换行、空格后的段内换行 \(text.debugDescription)") } else { failures += 1; print("FAIL 软换行、空格后的段内换行 \(text.debugDescription): \(got.debugDescription)") }
+}
 // 软换行后紧跟段内换行：不在行首写 <br>（读回来是原样显示的 HTML）
 for (br, want) in [("<br>", "a<br>b\n"), ("\\", "a\\\nb\n"), ("  ", "a  \nb\n")] {
     let got = MarkdownCodec.serialize([body("a\n\u{2028}b")], breaks: br)

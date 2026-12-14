@@ -75,7 +75,9 @@ extension RichTextView {
             // 表格格子里只能放一段：几段用段内换行连起来；表格、代码块、分隔线放不进去，AI 返回的原文当普通文字放进去
             let lines = blocks.compactMap { b -> MDLine? in if case .line(let l) = b { return l } else { return nil } }
             var runs: [MDRun]?
-            if !lines.isEmpty, lines.count == blocks.count, lines.count == 1 || cell != nil {
+            // 三击选中整段时 AI 返回标题、列表等写法：按整段换，可以改成别的段落样式
+            if !lines.isEmpty, lines.count == blocks.count, lines.count == 1 || cell != nil,
+               cell != nil || one == sel || lines.allSatisfy({ $0.kind == .body }) {
                 runs = Array(lines.map(\.runs).joined(separator: [MDRun(text: "\u{2028}")]))
             } else if cell != nil {
                 let text = markdown.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -89,7 +91,7 @@ extension RichTextView {
                 return
             }
         }
-        var writeRange = isInlineSelection(sel) ? inlineRange(sel) : sel   // 待办开头的方框不换掉
+        var writeRange = isInlineSelection(sel) ? trimmed(inlineRange(sel)) : sel   // 待办开头的方框、两头的段内换行不换掉
         var rendered = NSMutableAttributedString(attributedString: RichBridge.attributed(from: blocks, baseURL: baseURL))
         let ns = storage.string as NSString
         var isBlock = true
@@ -149,7 +151,8 @@ extension RichTextView {
             let kind = RichBridge.kind(of: a)
             var keep = a[DMKey.callout] != nil || a[DMKey.htmlRaw] != nil || kind == .raw || kind == .rule
             if case .task = kind {
-                keep = keep || end <= p.location + 2   // 只选到了方框
+                let contentEnd = NSMaxRange(p) - (ns.character(at: NSMaxRange(p) - 1) == 0x0A ? 1 : 0)
+                keep = keep || (end <= p.location + 2 && NSMaxRange(sel) < contentEnd)   // 只选到了方框（空待办不算）
                 start = min(max(start, p.location + 2), end)
             }
             pieces.append((NSRange(location: start, length: end - start), start < end ? storage.attributes(at: start, effectiveRange: nil) : a, keep))
@@ -157,15 +160,24 @@ extension RichTextView {
         } while loc < NSMaxRange(sel)
         var lines = translated.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         while lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
-        // 译文一行对应一段；翻译时丢了分隔线、公式块那几行（行数正好是要换的段数）时只对应要换的段
+        // 译文一行对应一段：行数和段数一样、分隔线和公式块（显示成 ￼）对应的行也还是 ￼ 时按位置对应；
+        // 否则译文只对应要换的段，多出的行接在最后一段，一行也不丢
         let open = pieces.indices.filter { !pieces[$0].keep }
-        let targets = lines.count != pieces.count && lines.count == open.count ? open : Array(pieces.indices)
-        if lines.count > targets.count, let last = targets.last {
-            let code = { if case .code = RichBridge.kind(of: pieces[last].attributes) { return true } else { return false } }()
-            lines[targets.count - 1] = lines[(targets.count - 1)...].joined(separator: code ? "\n" : "\u{2028}")
+        let byIndex = lines.count == pieces.count && pieces.indices.allSatisfy { i in
+            let l = lines[i].trimmingCharacters(in: .whitespaces)
+            return ns.substring(with: pieces[i].range) != "\u{FFFC}" || l.isEmpty || l == "\u{FFFC}"
         }
         var lineOf: [Int: String] = [:]
-        for (n, i) in targets.enumerated() where n < lines.count { lineOf[i] = lines[n] }
+        if byIndex {
+            for i in open { lineOf[i] = lines[i] }
+        } else if let last = open.last {
+            for (n, i) in open.enumerated() where n < lines.count { lineOf[i] = lines[n] }
+            if lines.count > open.count {
+                let kind = RichBridge.kind(of: pieces[last].attributes)
+                let separator = { if case .code = kind { return "\n" } else if kind == .summary { return " " } else { return "\u{2028}" } }()
+                lineOf[last] = lines[(open.count - 1)...].joined(separator: separator)
+            }
+        }
         let out = NSMutableAttributedString()
         var cursor = sel.location
         for (i, piece) in pieces.enumerated() {
