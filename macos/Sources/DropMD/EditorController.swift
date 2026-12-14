@@ -177,6 +177,8 @@ final class EditorController: ObservableObject {
 
     @Published var translationPresented = false
     @Published var translationSourceText = ""
+    /// 给翻译框看的原文：行内公式写成 $…$，不然系统翻译会把公式丢掉
+    @Published var translationShownText = ""
     var translationTargetRange: (inRich: Bool, range: NSRange)?
     var translationStartVersion = 0
     @Published var documentTranslationRequest: DocumentTranslationRequest?

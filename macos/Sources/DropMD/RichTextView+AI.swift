@@ -122,17 +122,53 @@ extension RichTextView {
         refreshTypingAttributes()
     }
 
-    /// 选区里有没有译文会丢掉的内容：链接、公式、图片、行内代码
+    /// 选区里有没有译文会变成普通文字的内容：链接、行内代码（公式和图片替换时照原样放回）
     func selectionHasRichTokens(_ sel: NSRange) -> Bool {
         guard let storage = textStorage, NSMaxRange(sel) <= storage.length else { return false }
         var found = false
         storage.enumerateAttributes(in: sel, options: []) { a, _, stop in
-            if [NSAttributedString.Key.attachment, .link, DMKey.link, DMKey.math, DMKey.image, DMKey.inlineCode].contains(where: { a[$0] != nil }) {
+            if [NSAttributedString.Key.link, DMKey.link, DMKey.inlineCode].contains(where: { a[$0] != nil }) {
                 found = true
                 stop.pointee = true
             }
         }
         return found
+    }
+
+    /// 段落里的行内公式、图片（显示成 ￼）；token 是给翻译看的原文（行内公式的 $…$），图片没有
+    private func inlineObjects(in r: NSRange) -> [(string: NSAttributedString, token: String?)] {
+        guard let storage = textStorage else { return [] }
+        let ns = storage.string as NSString
+        return (r.location..<NSMaxRange(r)).compactMap { i in
+            guard ns.character(at: i) == 0xFFFC else { return nil }
+            let a = storage.attributes(at: i, effectiveRange: nil)
+            let token = a[DMKey.raw] == nil ? a[DMKey.math] as? String : nil
+            // 行内 HTML（如 <a><img> 文字</a>）里的图片单独放回，不带原来那段 HTML，免得保存时写回没翻译的原文
+            let object = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: NSRange(location: i, length: 1)))
+            object.removeAttribute(DMKey.htmlInline, range: NSRange(location: 0, length: 1))
+            object.removeAttribute(DMKey.htmlInlineID, range: NSRange(location: 0, length: 1))
+            return (object, token)
+        }
+    }
+
+    /// 只有 ￼（图片、公式）和空白的一段，至少一个 ￼
+    private static func objectsOnly(_ s: String) -> Bool {
+        s.contains("\u{FFFC}") && s.allSatisfy { $0 == "\u{FFFC}" || $0.isWhitespace }
+    }
+
+    /// 送去翻译的原文：行内公式换成它的 $…$，系统翻译会丢掉 ￼，换成原文才能在译文里找回位置
+    func translationSource(for sel: NSRange) -> String {
+        guard let storage = textStorage, NSMaxRange(sel) <= storage.length else { return "" }
+        let ns = storage.string as NSString
+        var out = ""
+        var last = sel.location
+        for i in sel.location..<NSMaxRange(sel) where ns.character(at: i) == 0xFFFC {
+            guard storage.attribute(DMKey.raw, at: i, effectiveRange: nil) == nil,
+                  let math = storage.attribute(DMKey.math, at: i, effectiveRange: nil) as? String else { continue }
+            out += ns.substring(with: NSRange(location: last, length: i - last)) + math
+            last = i + 1
+        }
+        return out + ns.substring(with: NSRange(location: last, length: NSMaxRange(sel) - last))
     }
 
     /// 译文换掉选区：译文第几行换掉选区里第几段的字，段落之间的换行、待办的“☐ ”、提示框标题、HTML、分隔线、公式块都照原样留着，
@@ -151,6 +187,8 @@ extension RichTextView {
             let a = storage.attributes(at: p.location, effectiveRange: nil)
             let kind = RichBridge.kind(of: a)
             var keep = a[DMKey.callout] != nil || a[DMKey.htmlRaw] != nil || kind == .raw || kind == .rule
+            // 只有图片的段落照原样留着（显示成 ￼，和公式块一样按位置对应）；行内公式送去翻译时是 $…$，照常换
+            if end > start, Self.objectsOnly(translationSource(for: NSRange(location: start, length: end - start))) { keep = true }
             if case .task = kind {
                 let contentEnd = NSMaxRange(p) - (ns.character(at: NSMaxRange(p) - 1) == 0x0A ? 1 : 0)
                 keep = keep || (end <= p.location + 2 && contentEnd > p.location + 2 && NSMaxRange(sel) < contentEnd)   // 只选到了方框（空待办不算）
@@ -166,9 +204,9 @@ extension RichTextView {
         let open = pieces.indices.filter { !pieces[$0].keep }
         let byIndex = lines.count == pieces.count && pieces.indices.allSatisfy { i in
             let l = lines[i].trimmingCharacters(in: .whitespaces)
-            return !pieces[i].keep || ns.substring(with: pieces[i].range) != "\u{FFFC}" || l.isEmpty || l == "\u{FFFC}"
+            return !pieces[i].keep || !Self.objectsOnly(ns.substring(with: pieces[i].range)) || l.isEmpty || Self.objectsOnly(l)
         }
-        let texts = byIndex ? lines : lines.filter { $0.trimmingCharacters(in: .whitespaces) != "\u{FFFC}" }   // ￼ 行是留着的分隔线、公式块
+        let texts = byIndex ? lines : lines.filter { !Self.objectsOnly($0) }   // ￼ 行是留着的分隔线、公式块
         var lineOf: [Int: String] = [:]
         if byIndex {
             for i in open { lineOf[i] = lines[i] }
@@ -195,7 +233,27 @@ extension RichTextView {
                     line = String(line.dropFirst(box.count)).trimmingCharacters(in: .whitespaces)
                 }
             }
-            out.append(NSAttributedString(string: line, attributes: RichStyle.plainTextLook(a)))
+            // 行内公式、图片放回去：公式找译文里还没用过的同一个 $…$，图片找还没用过的 ￼，找到就放在那里；
+            // 找不到的按原来的顺序接在这一段末尾。不丢、不重复，译文调换了公式顺序也对得上
+            let s = line as NSString
+            var placed: [(range: NSRange, string: NSAttributedString)] = []
+            var tail: [NSAttributedString] = []
+            for object in inlineObjects(in: piece.range) {
+                let needle = object.token ?? "\u{FFFC}"
+                var search = NSRange(location: 0, length: s.length)
+                var found: NSRange?
+                while search.length > 0 {
+                    let r = s.range(of: needle, options: [], range: search)
+                    if r.location == NSNotFound { break }
+                    if !placed.contains(where: { NSIntersectionRange($0.range, r).length > 0 }) { found = r; break }
+                    search = NSRange(location: r.location + 1, length: s.length - r.location - 1)
+                }
+                if let found { placed.append((found, object.string)) } else { tail.append(object.string) }
+            }
+            let result = NSMutableAttributedString(string: line, attributes: RichStyle.plainTextLook(a))
+            for p in placed.sorted(by: { $0.range.location > $1.range.location }) { result.replaceCharacters(in: p.range, with: p.string) }
+            tail.forEach { result.append($0) }
+            out.append(result)
         }
         out.append(storage.attributedSubstring(from: NSRange(location: cursor, length: NSMaxRange(sel) - cursor)))
         replace(sel, with: out, caret: sel.location + out.length)

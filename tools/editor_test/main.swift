@@ -4194,13 +4194,29 @@ do {
               "第一\n\n<div align=\"center\">Hello</div>\n\n第二\n")
         check("译文：丢了分隔线那行", md(translate("First\n\n---\n\nSecond\n", all, "第一\n第二")), "第一\n\n---\n\n第二\n")
         check("译文：分隔线那行换成了译文也不丢字", md(translate("First\n\n---\n\nSecond\n", all, "第一\n第二A\n第二B")), "第一\n\n---\n\n第二A<br>第二B\n")
-        check("译文：行内公式那段也换，分隔线照样对上", md(translate("$x$\n\n---\n\nSecond\n\nThird\n", all, "X\n\u{FFFC}\n第二\n第三")), "X\n\n---\n\n第二\n\n第三\n")
+        check("译文：行内公式那段也换，分隔线照样对上，公式不丢", md(translate("$x$\n\n---\n\nSecond\n\nThird\n", all, "X\n\u{FFFC}\n第二\n第三")), "X$x$\n\n---\n\n第二\n\n第三\n")
         check("译文：结尾是分隔线", md(translate("First\n\n---\n\nSecond\n\nThird\n\n---\n", all, "第一\n\n第二\n第三\n")), "第一\n\n---\n\n第二\n\n第三\n\n---\n")
         check("译文：行数少了也不清空别的段", md(translate("First\n\n---\n\nSecond\n\nThird\n", all, "第一\n\u{FFFC}\n第二")), "第一\n\n---\n\n第二\n\nThird\n")
         check("译文：选到空待办的方框", md(translate("- [ ] First\n- [ ] \n", { _ in NSRange(location: 2, length: 7) }, "第一\n第二")), "- [ ] 第一\n- [ ] 第二\n")
         check("译文：空待办也换", md(translate("- [ ] First\n- [ ] \n- [ ] Third\n", all, "第一\n第二\n第三")), "- [ ] 第一\n- [ ] 第二\n- [ ] 第三\n")
         check("译文：折叠块标题多出的行用空格接", md(translate("<details>\n<summary>Title</summary>\n\nBody\n</details>\n", { ($0 as NSString).range(of: "Title") }, "标题1\n标题2")),
               "<details>\n<summary>标题1 标题2</summary>\n\nBody\n\n</details>\n")
+        // 行内公式送去翻译时写成 $…$，译文里找得到就放回原处，找不到接在段尾；只有图片的段照原样留着
+        let formula = "Area is $\\pi r^2$ here\n"
+        let fv = makeView(formula)
+        check("译文：送去翻译的原文里有公式", fv.translationSource(for: all(fv.string)), "Area is $\\pi r^2$ here")
+        check("译文：只有公式时不弹确认框", "\(fv.selectionHasRichTokens(all(fv.string)))", "false")
+        check("译文：公式放回原处", md(translate(formula, all, "面积是 $\\pi r^2$ 这里")), "面积是 $\\pi r^2$ 这里\n")
+        check("译文：译文丢了公式就接在段尾", md(translate(formula, all, "面积是 这里")), "面积是 这里$\\pi r^2$\n")
+        check("译文：段落里的图片不丢", md(translate("Look ![a](a.png) here\n", all, "看 这里")), "看 这里![a](a.png)\n")
+        check("译文：前一个公式丢了，后一个不重复", md(translate("We have $a$ and $b$\n", all, "我们有 和 $b$")), "我们有 和 $b$$a$\n")
+        check("译文：公式调换顺序", md(translate("Ratio of $a$ to $b$\n", all, "$b$ 与 $a$ 的比")), "$b$ 与 $a$ 的比\n")
+        check("译文：图片在公式前", md(translate("Look ![a](a.png) and $x$ here\n", all, "看 和 $x$ 这里")), "看 和 $x$ 这里![a](a.png)\n")
+        check("译文：公式找不到不占图片的位置", md(translate("Formula $x$ and ![a](a.png) here\n", all, "公式 x 和 \u{FFFC} 这里")), "公式 x 和 ![a](a.png) 这里$x$\n")
+        check("译文：两张图的段照原样", md(translate("First\n\n![a](a.png) ![b](b.png)\n\nSecond\n", all, "第一\n第二A\n第二B")), "第一\n\n![a](a.png) ![b](b.png)\n\n第二A<br>第二B\n")
+        check("译文：两张图那行留着也对得上", md(translate("First\n\n![a](a.png) ![b](b.png)\n\nSecond\n\nThird\n", all, "第一\n\u{FFFC} \u{FFFC}\n第二")), "第一\n\n![a](a.png) ![b](b.png)\n\n第二\n\nThird\n")
+        check("译文：链接里的图片不带回没翻译的字", md(translate("See <a href=\"https://e.com\"><img src=\"a.png\" width=\"16\"> Docs</a>.\n", all, "看 文档。")), "看 文档。[![](a.png)](https://e.com)\n")
+        check("译文：只有图片的段照原样", md(translate("First\n\n![a](a.png)\n\nSecond\n", all, "第一\n第二")), "第一\n\n![a](a.png)\n\n第二\n")
         check("译文：只选到下一个待办的方框", md(translate("- [ ] First\n- [ ] Second\n", { _ in NSRange(location: 2, length: 7) }, "第一\n框")), "- [ ] 第一\n- [ ] Second\n")
     }
     // 文档属性：顶格的注释、中文键、带引号的键都留着

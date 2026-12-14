@@ -444,7 +444,7 @@
 "替换" = "Replace";
 "替换译文已取消" = "Replace with Translation Canceled";
 "要用译文替换吗？" = "Replace with Translation?";
-"选中的内容里有链接、公式、图片或代码。替换后，链接和代码会变成普通文字，公式和图片可能会被删掉。" = "The selection contains links, formulas, images, or code. After replacing, links and code become plain text, and formulas and images may be removed.";
+"选中的内容里有链接或代码，译文是纯文字，替换后它们会变成普通文字。" = "The selection contains links or code. The translation is plain text, so they will become plain text after replacing.";
 "请先选择要翻译的文字" = "Select Text to Translate";
 "转换失败，请检查文件格式是否受支持。" = "Conversion failed. Make sure the file format is supported.";
 "追加内容" = "Text to Append";

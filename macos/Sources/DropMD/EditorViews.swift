@@ -808,7 +808,7 @@ private struct EditorAIFeaturesModifier: ViewModifier {
             content
                 .translationPresentation(
                     isPresented: $editor.translationPresented,
-                    text: editor.translationSourceText
+                    text: editor.translationShownText
                 ) { translated in
                     editor.applyTranslationReplacement(translated)
                 }
@@ -817,7 +817,7 @@ private struct EditorAIFeaturesModifier: ViewModifier {
             content
                 .translationPresentation(
                     isPresented: $editor.translationPresented,
-                    text: editor.translationSourceText
+                    text: editor.translationShownText
                 ) { translated in
                     editor.applyTranslationReplacement(translated)
                 }
