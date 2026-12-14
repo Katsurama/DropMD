@@ -127,13 +127,31 @@ extension MarkdownCodec {
         for (i, line) in lines.enumerated() {
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.isEmpty || t.hasPrefix("|") { continue }   // 表格里只能写 <br>，不算
-            let prose = line.replacingOccurrences(of: #"(`+)[^`].*?\1"#, with: "", options: .regularExpression)   // 行内代码里的 <br> 不算
+            let prose = withoutCodeSpans(line)   // 行内代码里的 <br> 不算
             html += brTag.numberOfMatches(in: prose, range: NSRange(location: 0, length: (prose as NSString).length))
             guard i + 1 < lines.count, !lines[i + 1].trimmingCharacters(in: .whitespaces).isEmpty else { continue }
             if line.hasSuffix("  ") { spaces += 1 } else if line.hasSuffix("\\"), !line.hasSuffix("\\\\") { slash += 1 }
         }
         guard slash + spaces > html else { return "<br>" }
         return slash >= spaces ? "\\" : "  "
+    }
+
+    /// 去掉行内代码：几个反引号开头就找同样几个反引号结尾，找不到的反引号当普通字
+    private static func withoutCodeSpans(_ s: String) -> String {
+        var out = "", i = s.startIndex
+        while i < s.endIndex {
+            guard s[i] == "`" else { out.append(s[i]); i = s.index(after: i); continue }
+            let run = s[i...].prefix { $0 == "`" }
+            var j = run.endIndex, close: String.Index?
+            while j < s.endIndex {
+                guard s[j] == "`" else { j = s.index(after: j); continue }
+                let other = s[j...].prefix { $0 == "`" }
+                if other.count == run.count { close = other.endIndex; break }
+                j = other.endIndex
+            }
+            if let close { i = close } else { out += run; i = run.endIndex }
+        }
+        return out
     }
 
     private static let brTag = try! NSRegularExpression(pattern: #"<br\s*/?>"#, options: .caseInsensitive)
@@ -143,6 +161,7 @@ extension MarkdownCodec {
         var out: [String] = []
         var fence: (mark: Character, count: Int, indent: Int)?
         var indented = false
+        var inList = false   // 在列表项里：缩进 4 格以上的 ``` 也是围栏
         for raw in base.components(separatedBy: "\n") {
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             let t = line.trimmingCharacters(in: .whitespaces)
@@ -150,22 +169,26 @@ extension MarkdownCodec {
             // 行首缩进（Tab 算到下一个 4 的倍数）
             let indent = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $1 == "\t" ? $0 + 4 - $0 % 4 : $0 + 1 }
             if let f = fence {
-                // 结束的围栏比开头的多缩进 4 格以上时是代码里的字
-                if indent < f.indent + 4, t.count >= f.count, t.allSatisfy({ $0 == f.mark }) { fence = nil }
+                // 结束的围栏顶格时最多缩进 3 格；列表里的围栏和开头一样缩进
+                if indent <= max(3, f.indent), t.count >= f.count, t.allSatisfy({ $0 == f.mark }) { fence = nil }
+                out.append("")
+                continue
+            }
+            if !t.isEmpty {
+                if line.range(of: #"^[ \t]*([-*+]|[0-9]{1,9}[.)])([ \t]|$)"#, options: .regularExpression) != nil { inList = true } else if indent == 0 { inList = false }
+            }
+            // ```foo``` 开头的一行是行内代码：反引号围栏后面不能再有反引号
+            if indent < 4 || inList, let c = t.first, c == "`" || c == "~", t.prefix(while: { $0 == c }).count >= 3,
+               c == "~" || !t.drop(while: { $0 == c }).contains("`") {
+                fence = (c, t.prefix(while: { $0 == c }).count, indent)
+                indented = false
                 out.append("")
                 continue
             }
             if indent >= 4 {
-                indented = indented || previousBlank   // 空行后缩进 4 格是缩进代码，列表项下面的是列表里的内容
+                indented = indented || previousBlank   // 空行后缩进 4 格是缩进代码
             } else if !t.isEmpty {
                 indented = false
-            }
-            // ```foo``` 开头的一行是行内代码：反引号围栏后面不能再有反引号
-            if !indented, let c = t.first, c == "`" || c == "~", t.prefix(while: { $0 == c }).count >= 3,
-               c == "~" || !t.drop(while: { $0 == c }).contains("`") {
-                fence = (c, t.prefix(while: { $0 == c }).count, indent)
-                out.append("")
-                continue
             }
             out.append(indented ? "" : line)
         }

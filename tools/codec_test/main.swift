@@ -403,7 +403,11 @@ checkKeep("缩进代码块第一行是 ~~~：改字后还是缩进写法", "Exam
 // 列表项下面缩进 4 格的围栏代码、两个反引号的行内代码也看对
 for (name, doc, want) in [("列表里缩进的围栏代码", "- outer\n  - inner\n    ```sh\n    cmd \\\n      --a \\\n      --b\n    ```\n\n甲<br>乙\n", "<br>"),
                           ("编号列表里缩进的围栏代码", "10. item\n    ```sh\n    cmd \\\n      --a \\\n      --b\n    ```\n\n甲<br>乙\n", "<br>"),
-                          ("两个反引号的行内代码里的 <br>", "Use `` `<br>` `` for breaks.\n\n甲\\\n乙\n", "\\")] {
+                          ("两个反引号的行内代码里的 <br>", "Use `` `<br>` `` for breaks.\n\n甲\\\n乙\n", "\\"),
+                          ("两个反引号的行内代码里有 ```", "Use `` ```a` <br> `` for breaks.\n\n甲\\\n乙\n", "\\"),
+                          ("没有结尾的 `` 不吃后面的 <br>", "a `` <br> `code`\n\n甲\\\n乙\n", "<br>"),
+                          ("段落续行缩进 4 格的 ``` 不是围栏", "甲\\\n乙\n\nNote:\n    ```\n丙<br>丁\n\n戊<br>己\n", "<br>"),
+                          ("缩进 2 格的围栏不被缩进 4 格的 ``` 结束", "  ```md\n    ```\na \\\nb \\\n  ```\n\n甲<br>乙\n", "<br>")] {
     let got = MarkdownCodec.hardBreakStyle(doc)
     if got == want { print("ok   硬换行写法：\(name)") } else { failures += 1; print("FAIL 硬换行写法：\(name) \(got.debugDescription)") }
 }

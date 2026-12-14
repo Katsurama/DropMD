@@ -4165,7 +4165,10 @@ do {
         check("AI：连方框选中、返回两段，方框留着", "\(task2.string.hasPrefix("☐ "))", "true")
         check("AI：三击选中整段改成标题", md(rewrite("Title\n\nBody\n", "Title\n", "# Title")), "# Title\n\nBody\n")
         check("AI：三击选中标题改成二级标题", md(rewrite("# Title\n\nBody\n", "Title\n", "## Title")), "## Title\n\nBody\n")
-        check("AI：段首段内换行后返回两段，段内换行留着", "\(md(rewrite("a<br>b\n", "\u{2028}b", "b1\n\nb2")).hasPrefix("a<br>"))", "true")
+        check("AI：段首段内换行后返回两段，换行变成分段", md(rewrite("a<br>b\n", "\u{2028}b", "b1\n\nb2")), "a\n\nb1\n\nb2\n")
+        check("AI：选到段尾连着换行不算三击", md(rewrite("# Hello world\n\nBody\n", "world\n", "Better world")), "# Hello Better world\n\nBody\n")
+        check("AI：三击选中折叠块标题", md(rewrite("<details>\n<summary>Old title</summary>\n\nBody\n</details>\n", "Old title\n", "# New title")),
+              "<details>\n<summary>New title</summary>\n\nBody\n\n</details>\n")
         let summary = makeView("<details>\n<summary>Old title</summary>\n\nBody\n</details>\n")
         check("AI：折叠块标题的字不带粗体送出", summary.aiMarkdown(for: (summary.string as NSString).range(of: "Old")), "Old")
     }
@@ -4191,6 +4194,10 @@ do {
               "第一\n\n<div align=\"center\">Hello</div>\n\n第二\n")
         check("译文：丢了分隔线那行", md(translate("First\n\n---\n\nSecond\n", all, "第一\n第二")), "第一\n\n---\n\n第二\n")
         check("译文：分隔线那行换成了译文也不丢字", md(translate("First\n\n---\n\nSecond\n", all, "第一\n第二A\n第二B")), "第一\n\n---\n\n第二A<br>第二B\n")
+        check("译文：行内公式那段也换，分隔线照样对上", md(translate("$x$\n\n---\n\nSecond\n\nThird\n", all, "X\n\u{FFFC}\n第二\n第三")), "X\n\n---\n\n第二\n\n第三\n")
+        check("译文：结尾是分隔线", md(translate("First\n\n---\n\nSecond\n\nThird\n\n---\n", all, "第一\n\n第二\n第三\n")), "第一\n\n---\n\n第二\n\n第三\n\n---\n")
+        check("译文：行数少了也不清空别的段", md(translate("First\n\n---\n\nSecond\n\nThird\n", all, "第一\n\u{FFFC}\n第二")), "第一\n\n---\n\n第二\n\nThird\n")
+        check("译文：选到空待办的方框", md(translate("- [ ] First\n- [ ] \n", { _ in NSRange(location: 2, length: 7) }, "第一\n第二")), "- [ ] 第一\n- [ ] 第二\n")
         check("译文：空待办也换", md(translate("- [ ] First\n- [ ] \n- [ ] Third\n", all, "第一\n第二\n第三")), "- [ ] 第一\n- [ ] 第二\n- [ ] 第三\n")
         check("译文：折叠块标题多出的行用空格接", md(translate("<details>\n<summary>Title</summary>\n\nBody\n</details>\n", { ($0 as NSString).range(of: "Title") }, "标题1\n标题2")),
               "<details>\n<summary>标题1 标题2</summary>\n\nBody\n\n</details>\n")

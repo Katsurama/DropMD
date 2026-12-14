@@ -22,11 +22,12 @@ extension RichTextView {
         return NSRange(location: start, length: NSMaxRange(sel) - start)
     }
 
-    /// 选中的是一段里的字时返回这几个字的范围；三击选中整段（连着末尾的换行）也算
+    /// 选中的是一段里的字时返回这几个字的范围；三击选中整段（从段首连着末尾的换行）也算
     private func paragraphSelection(_ sel: NSRange) -> NSRange? {
         if isInlineSelection(sel) { return sel }
         guard let storage = textStorage, sel.length > 1, NSMaxRange(sel) <= storage.length,
-              (storage.string as NSString).character(at: NSMaxRange(sel) - 1) == 0x0A else { return nil }
+              (storage.string as NSString).character(at: NSMaxRange(sel) - 1) == 0x0A,
+              sel.location == paragraphRange(at: sel.location).location else { return nil }
         let one = NSRange(location: sel.location, length: sel.length - 1)
         return isInlineSelection(one) ? one : nil
     }
@@ -77,7 +78,7 @@ extension RichTextView {
             var runs: [MDRun]?
             // 三击选中整段时 AI 返回标题、列表等写法：按整段换，可以改成别的段落样式
             if !lines.isEmpty, lines.count == blocks.count, lines.count == 1 || cell != nil,
-               cell != nil || one == sel || lines.allSatisfy({ $0.kind == .body }) {
+               cell != nil || one == sel || kind == .summary || lines.allSatisfy({ $0.kind == .body }) {
                 runs = Array(lines.map(\.runs).joined(separator: [MDRun(text: "\u{2028}")]))
             } else if cell != nil {
                 let text = markdown.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,7 +92,7 @@ extension RichTextView {
                 return
             }
         }
-        var writeRange = isInlineSelection(sel) ? trimmed(inlineRange(sel)) : sel   // 待办开头的方框、两头的段内换行不换掉
+        var writeRange = isInlineSelection(sel) ? inlineRange(sel) : sel   // 待办开头的方框不换掉
         var rendered = NSMutableAttributedString(attributedString: RichBridge.attributed(from: blocks, baseURL: baseURL))
         let ns = storage.string as NSString
         var isBlock = true
@@ -152,30 +153,31 @@ extension RichTextView {
             var keep = a[DMKey.callout] != nil || a[DMKey.htmlRaw] != nil || kind == .raw || kind == .rule
             if case .task = kind {
                 let contentEnd = NSMaxRange(p) - (ns.character(at: NSMaxRange(p) - 1) == 0x0A ? 1 : 0)
-                keep = keep || (end <= p.location + 2 && NSMaxRange(sel) < contentEnd)   // 只选到了方框（空待办不算）
+                keep = keep || (end <= p.location + 2 && contentEnd > p.location + 2 && NSMaxRange(sel) < contentEnd)   // 只选到了方框（空待办不算）
                 start = min(max(start, p.location + 2), end)
             }
             pieces.append((NSRange(location: start, length: end - start), start < end ? storage.attributes(at: start, effectiveRange: nil) : a, keep))
             loc = NSMaxRange(p)
         } while loc < NSMaxRange(sel)
         var lines = translated.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-        while lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
+        while lines.count > pieces.count, lines.last?.isEmpty == true { lines.removeLast() }
         // 译文一行对应一段：行数和段数一样、分隔线和公式块（显示成 ￼）对应的行也还是 ￼ 时按位置对应；
         // 否则译文只对应要换的段，多出的行接在最后一段，一行也不丢
         let open = pieces.indices.filter { !pieces[$0].keep }
         let byIndex = lines.count == pieces.count && pieces.indices.allSatisfy { i in
             let l = lines[i].trimmingCharacters(in: .whitespaces)
-            return ns.substring(with: pieces[i].range) != "\u{FFFC}" || l.isEmpty || l == "\u{FFFC}"
+            return !pieces[i].keep || ns.substring(with: pieces[i].range) != "\u{FFFC}" || l.isEmpty || l == "\u{FFFC}"
         }
+        let texts = byIndex ? lines : lines.filter { $0.trimmingCharacters(in: .whitespaces) != "\u{FFFC}" }   // ￼ 行是留着的分隔线、公式块
         var lineOf: [Int: String] = [:]
         if byIndex {
             for i in open { lineOf[i] = lines[i] }
         } else if let last = open.last {
-            for (n, i) in open.enumerated() where n < lines.count { lineOf[i] = lines[n] }
-            if lines.count > open.count {
+            for (n, i) in open.enumerated() where n < texts.count { lineOf[i] = texts[n] }
+            if texts.count > open.count {
                 let kind = RichBridge.kind(of: pieces[last].attributes)
                 let separator = { if case .code = kind { return "\n" } else if kind == .summary { return " " } else { return "\u{2028}" } }()
-                lineOf[last] = lines[(open.count - 1)...].joined(separator: separator)
+                lineOf[last] = texts[(open.count - 1)...].joined(separator: separator)
             }
         }
         let out = NSMutableAttributedString()
