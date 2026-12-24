@@ -52,6 +52,8 @@ for pkg in [
 datas += collect_data_files("transformers", include_py_files=False)
 # Docling 2.142 起用它把公式转成 MathML，符号表是个数据文件（unimathsymbols.txt），不收集就报找不到文件
 datas += collect_data_files("latex2mathml")
+# transformers 5.25 起依赖 kernels，其运行时读取包内 _internals/python_depends.json
+datas += collect_data_files("kernels", include_py_files=False)
 # Xiaomi-OCR-0 按模型配置动态加载这些模块
 hiddenimports += collect_submodules("transformers.models.qwen3_5") + collect_submodules("transformers.models.qwen3_vl") + collect_submodules("transformers.models.qwen2_vl")
 
@@ -65,7 +67,7 @@ for _ext in ("*.so", "*.dylib", "*.pyd"):
 # 运行时通过 importlib.metadata 检查版本的包
 for pkg in [
     "markitdown", "magika", "docling", "docling-core", "docling-parse", "docling-ibm-models",
-    "rapidocr", "onnxruntime", "ocrmac", "transformers", "tokenizers", "huggingface-hub", "safetensors", "torch",
+    "rapidocr", "onnxruntime", "ocrmac", "transformers", "kernels", "tokenizers", "huggingface-hub", "safetensors", "torch",
     "torchvision", "tqdm", "regex", "requests", "packaging", "filelock", "numpy", "pyyaml",
     "pydantic", "pydantic-settings", "pillow", "accelerate", "mammoth", "openpyxl",
     "python-pptx", "pdfminer.six", "pandas", "beautifulsoup4", "markdownify",
