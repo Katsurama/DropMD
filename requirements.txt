@@ -1,9 +1,9 @@
 # 转换引擎的运行时依赖（全部来自 PyPI 官方源）。版本固定，便于复现构建。
 markitdown[docx,xlsx,pptx,pdf]==0.1.8
-docling==2.142.1
+docling==2.159.2
 rapidocr==3.10.0
 onnxruntime==1.31.0
-huggingface_hub==1.33.0
+huggingface_hub==2.8.0
 torch==2.14.1
 torchvision==0.29.1
 # Xiaomi-OCR-0 直接用到，版本实测过；换版本要重新实测
